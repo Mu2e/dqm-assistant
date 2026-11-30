@@ -2,7 +2,8 @@
 # Relative paths in store, cache, references and periods are relative to this file.
 store: ./var/store            # findings + reports per run (JSON)
 cache: ./var/cache            # summed run histograms
-references: ./references.yaml
+references: golden          # dqm.golden in the DQM database (the DQM MCP's get_golden_file);
+                            # or a YAML registry path, e.g. ./references.yaml (tests, no golden yet)
 history_runs: 10              # recent runs used for persistent / reference_artefact
 llm: true                     # LiteLLM gateway; key from LITELLM_API_KEY or ~/.litellm_key
 
@@ -20,9 +21,13 @@ subsystems:
       - crvDigiDQM/h1_peakAdc
       - crvStatusDQM/errorBits
       - crvStatusDQM/activeFebCount
-    mean: []                  # items averaged over subruns instead of summed
+    # averaged over subruns instead of summed: per-event, MPV and rate plots (paths or patterns)
+    mean: ["*MPV*", "*Rates*", "*PerChannelAndEvent*"]
     detectors:                # the method-agnostic part: any list of plugins
-      - {type: ks}
+      - {type: ks, exclude: [crvStatusDQM/errorBits]}   # errorBits: judged by the rule below, not by shape
+      # errorBits by the CRV instructions' rule: bits 1-7 below 1% of ROC headers; bit 0
+      # (FEBuBMismatch) not judged. ROC headers = entries of activeFebCount (keep both in items).
+      - {type: error_bits}
       # TranAD: run the tranad model directly (needs install.sh --tranad), or read its alarms
       # once tranad commits them. Train with: python -m mu2e_tranad --csv <matrix> --save-model <pkl>
       - {type: tranad, model: /path/to/crv_tranad_006-001.pkl, detectors: [tranad, drift]}

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "dqm-assistant"
-version = "0.1.0"
+version = "0.1.1"
 description = "Mu2e DQM run assessor (method-agnostic) behind MCP"
 requires-python = ">=3.10"
 # mu2e-dqm (github.com/Mu2e/DQM, subdirectory python) and mu2e-histcompare are not on PyPI:

@@ -51,7 +51,7 @@ class HydraDetector(Detector):
         from mu2e_histcompare import hydra
 
         out = []
-        for item in ctx.items:
+        for item in self.items(ctx):
             fields = _hc.base(self, ctx, item, reference=None)   # judges the plot alone
             h = ctx.hist(item)
             if h is None:

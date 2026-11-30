@@ -11,6 +11,8 @@ from pathlib import Path
 from typing import Optional
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.types import Image
 
 from dqm_assistant.service import Service
 
@@ -69,13 +71,15 @@ def compare(run: int, item: str, subsystem: str = "CRV", method: str = "ks") -> 
 @mcp.tool()
 def history(item: str, run_min: int, run_max: int, subsystem: str = "CRV",
             method: Optional[str] = None) -> list:
-    """Flag and score of one item over a run range, from stored assessments ("since when?")."""
+    """Flag and score of one item over a run range, from stored assessments ("since when?").
+    Rows with stale: true were made with an older method setup; assess_run(run) refreshes one."""
     return svc().history(item, subsystem, run_min, run_max, method)
 
 
 @mcp.tool()
 def list_flagged(subsystem: str = "CRV", since_run: int = 0, cls: Optional[str] = None) -> list:
-    """Runs whose report is not GOOD, optionally only groups of one class (e.g. 'new')."""
+    """Runs whose stored report is not GOOD, optionally only groups of one class (e.g. 'new').
+    stale: true means the report predates the current methods; assess_run(run) refreshes it."""
     return svc().list_flagged(subsystem, since_run, cls)
 
 
@@ -88,8 +92,78 @@ def list_methods(subsystem: str = "CRV") -> list:
 
 @mcp.tool()
 def get_reference(run: int, subsystem: str = "CRV") -> Optional[dict]:
-    """The approved reference that applies to this run, or null if none does."""
+    """The reference this run is judged against, or null if none applies. By default the golden
+    file declared in the DQM database (dqm.golden, newest declaration covering the run; origin
+    "golden", file in `files`); a run is never judged against itself."""
     return svc().get_reference(run, subsystem)
+
+
+
+# ---------------------------------------------------------------- images
+# Each returns a caption (text) and a PNG (MCP ImageContent). Genesis shows the PNG as a figure;
+# the askmu2e Slack bot gives it to a vision model and can post it with slack__show_image.
+# The caption says what is drawn, for a model that cannot see images.
+
+def _image(make):
+    """[caption, PNG]. A wrong name or run comes back as a readable error (ToolError), so the
+    model sees e.g. the list of known metrics instead of "Error executing tool"."""
+    try:
+        caption, png = make()
+    except (ValueError, KeyError, RuntimeError) as e:
+        raise ToolError(str(e)) from e
+    return [caption, Image(data=png, format="png")]
+
+
+@mcp.tool()
+def plot_histogram(run: int, item: str, subsystem: str = "CRV", reference: bool = True,
+                   logy: bool = False) -> list:
+    """Picture of one DQM histogram of a run (all subruns summed), with the golden reference
+    overlaid in grey and scaled to the same area so the shapes can be compared. `item` is a
+    histogram path such as crvDigiDQM/crvDigisPerChannel -- any histogram in the DQM file, not
+    only the assessed ones (list_histograms gives the names). Use it when the user wants to SEE
+    a plot; for a verdict use assess_run or compare."""
+    from dqm_assistant import images
+    return _image(lambda: images.histogram_png(svc(), run, item, subsystem, reference, logy))
+
+
+@mcp.tool()
+def plot_run(run: int, subsystem: str = "CRV", include_artefacts: bool = False) -> list:
+    """One picture of everything that matters in a run's report: each flagged histogram (new,
+    persistent or reference_artefact groups; method artefacts only with include_artefacts) as a
+    panel with the golden reference overlaid. Assesses the run first if needed. At most 6
+    panels. The quickest thing to show a shifter for "what is wrong with run N?"."""
+    from dqm_assistant import images
+    return _image(lambda: images.run_png(svc(), run, subsystem, include_artefacts=include_artefacts))
+
+
+@mcp.tool()
+def plot_metric(metric: str, run_min: int, run_max: int, subsystem: str = "CRV") -> list:
+    """Timeline of one DQM metric (dqm.numbers) over a run range, one point per subrun, with the
+    limits band if one is declared. `metric` is subgroup/namex as TranAD findings name it, e.g.
+    crvCoincidencesClusters/CCR1 or h2_channels/nzero; a wrong name returns the list of known
+    ones. For "since when?" and trends."""
+    from dqm_assistant import images
+    return _image(lambda: images.metric_png(svc(), metric, run_min, run_max, subsystem))
+
+
+@mcp.tool()
+def list_histograms(subsystem: str = "CRV", contains: str = "", run: Optional[int] = None) -> list:
+    """Histogram paths in the subsystem's DQM files (a run's first file, default the golden
+    file), optionally only those containing `contains` (case-insensitive), e.g. "PEsMPV" or
+    "sector". Use it to turn a shifter's words into an item for plot_histogram or compare."""
+    s = svc()
+    sub = s.subsystems[subsystem]
+    hs = s.hists(sub)
+    if run is None:
+        ref = s.golden.select(sub.sid, sub.source_version, 999999) if s.golden else None   # the one in force now
+        files = ref.files if ref else None
+        names = hs.list_items(files) if files else []
+        if not names:
+            raise ValueError("no golden file to list; pass a run")
+    else:
+        names = hs.list_items(run)
+    c = contains.lower()
+    return [n for n in names if c in n.lower()]
 
 
 def main(argv=None) -> None:

@@ -16,14 +16,27 @@ class Store:
     def _p(self, kind: str, subsystem: str, run: int) -> Path:
         return self.root / subsystem / kind / f"{run}.json"
 
-    def save_findings(self, subsystem: str, run: int, findings: List[Finding]) -> None:
+    def save_findings(self, subsystem: str, run: int, findings: List[Finding],
+                      fingerprint: Optional[str] = None) -> None:
         p = self._p("findings", subsystem, run)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps([f.to_dict() for f in findings], indent=1))
+        p.write_text(json.dumps({"fingerprint": fingerprint,
+                                 "findings": [f.to_dict() for f in findings]}, indent=1))
+
+    def _findings_doc(self, subsystem: str, run: int) -> Optional[dict]:
+        p = self._p("findings", subsystem, run)
+        if not p.exists():
+            return None
+        d = json.loads(p.read_text())
+        return d if isinstance(d, dict) else {"fingerprint": None, "findings": d}   # pre-fingerprint files
 
     def findings(self, subsystem: str, run: int) -> Optional[List[Finding]]:
-        p = self._p("findings", subsystem, run)
-        return [Finding.from_dict(d) for d in json.loads(p.read_text())] if p.exists() else None
+        d = self._findings_doc(subsystem, run)
+        return [Finding.from_dict(x) for x in d["findings"]] if d is not None else None
+
+    def findings_fingerprint(self, subsystem: str, run: int) -> Optional[str]:
+        d = self._findings_doc(subsystem, run)
+        return d["fingerprint"] if d is not None else None
 
     def save_report(self, subsystem: str, run: int, report: dict) -> None:
         p = self._p("reports", subsystem, run)

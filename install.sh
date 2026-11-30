@@ -92,9 +92,11 @@ fi
 [[ ${#pos[@]} -le 1 ]] || { echo "one DEST only" >&2; exit 2; }
 dest="${pos[0]:-$here/.venv}"
 
-DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@v2.1.3#subdirectory=python}"
-MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@main}"
-MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@961d4ab}"
+# Mu2e/DQM v2.1.8 plus the TranAD evaluator (dqm.evaluate.tranad), from the tranad-evaluator
+# branch of sophiemiddleton/DQM until it is merged upstream; then go back to a Mu2e/DQM tag.
+DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/sophiemiddleton/DQM@95f3e39#subdirectory=python}"
+MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@161693f}"
+MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@95b50db}"
 # Beyond torch and mu2e_tranad's own requirements
 TRANAD_DEPS=(pyyaml)
 

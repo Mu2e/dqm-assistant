@@ -446,3 +446,256 @@ def test_config_paths_relative_to_config_file(tmp_path, monkeypatch):
     s = Service(str(d / "c.yaml"), use_llm=False, reader=False)
     assert s.store.root == d / "var" / "store"
     assert s.cache_dir == str(d / "var" / "cache")
+
+
+def test_stale_reports_are_recomputed_not_served(tmp_path):
+    """A stored report made with another config (here: one method fewer, then a retrained model)
+    is recomputed, and the history runs' findings with it; a current one is served from the store."""
+    calls = []
+
+    class Counting(Fake):
+        def assess(self, ctx):
+            calls.append((self.name, ctx.run))
+            return super().assess(ctx)
+
+    register("count_ks")(type("CountKS", (Counting,), {
+        "__init__": lambda self, **kw: Counting.__init__(self, "ks", {"A": BAD})}))
+    register("count_cnn")(type("CountCNN", (Counting,), {
+        "__init__": lambda self, **kw: Counting.__init__(self, "cnn", {"A": BAD}, needs_ref=False)}))
+    (tmp_path / "refs.yaml").write_text(
+        '- {id: r, version: 2, source_version: "006-001", run_type: cosmics, '
+        'valid_runs: [1, null], runs: [100], status: approved}\n')
+    model = tmp_path / "cnn.pt"
+    model.write_text("v1")
+
+    def service(detectors):
+        cfg = tmp_path / "c.yaml"
+        cfg.write_text(textwrap.dedent(f"""
+            store: {tmp_path}/store
+            references: {tmp_path}/refs.yaml
+            llm: false
+            subsystems:
+              CRV: {{sid: 118, source_version: "006-001", dataset_dir: /nonexistent,
+                     items: [A], detectors: {detectors}}}
+        """))
+        from dqm_assistant.service import Service
+        return Service(str(cfg), use_llm=False, reader=False)
+
+    s = service("[{type: count_ks}]")
+    s.assess_run(150, "CRV"); s.assess_run(200, "CRV")
+    calls.clear()
+    assert s.assess_run(200, "CRV")["fingerprint"] == s.fingerprint("CRV") and calls == []   # served
+
+    s = service(f"[{{type: count_ks}}, {{type: count_cnn, model: {model}}}]")       # a method added
+    assert s.list_flagged("CRV")[0]["stale"] is True
+    rep = s.assess_run(200, "CRV")
+    assert ("cnn", 150) in calls and ("cnn", 200) in calls                  # history refreshed too
+    assert rep["methods_judged"] == ["cnn", "ks"] and rep["groups"][0]["cls"] == PERSISTENT
+    assert rep["assessed_with"]["dqm_assistant"]
+    calls.clear()
+    assert s.assess_run(200, "CRV") == rep and calls == []
+
+    import os
+    os.utime(model, (1, 1))                                               # model retrained
+    s = service(f"[{{type: count_ks}}, {{type: count_cnn, model: {model}}}]")
+    assert not s.is_current("CRV", 200)
+    s.assess_run(200, "CRV")
+    assert ("cnn", 200) in calls
+
+
+def test_findings_files_without_fingerprint_still_read(tmp_path):
+    import json
+    from dqm_assistant.store import Store
+    st = Store(str(tmp_path))
+    p = tmp_path / "CRV" / "findings" / "7.json"
+    p.parent.mkdir(parents=True)
+    p.write_text(json.dumps([{"run": 7, "subsystem": "CRV", "item": "A", "method": "ks",
+                              "method_version": "0", "flag": "BAD"}]))
+    assert st.findings("CRV", 7)[0].item == "A" and st.findings_fingerprint("CRV", 7) is None
+
+
+class FakeGoldenReader:
+    """dqm.reader stand-in: only .golden(sid=..., limit=None) -> DataFrame."""
+
+    def __init__(self, rows):
+        self.rows, self.calls = rows, 0
+
+    def golden(self, sid=None, limit=None):
+        import pandas as pd
+        self.calls += 1
+        return pd.DataFrame([r for r in self.rows if r["sid"] == sid])
+
+
+def _golden_row(gid, run, start, end=999999, sid=118):
+    return {"gid": gid, "sid": sid, "start_run": start, "start_subrun": 0, "end_run": end,
+            "end_subrun": 999999, "start_time": None, "end_time": None, "note": f"g{gid}",
+            "filename": f"dqm.mu2e.cosmics_crv.crvreco-006-001-file.{run:06d}_000001-001.root"}
+
+
+def test_golden_reference_is_the_newest_declaration_covering_the_run():
+    from dqm_assistant.references import GoldenRegistry
+    g = GoldenRegistry(FakeGoldenReader([_golden_row(4, 125026, 120000),
+                                         _golden_row(7, 125500, 125400)]))
+    old, new = g.select(118, "006-001", 124203), g.select(118, "006-001", 125846)
+    assert (old.version, old.runs, old.origin, old.status) == (4, [125026], "golden", "approved")
+    assert new.version == 7 and new.files[0].endswith("125500_000001-001.root")
+    assert new.valid_runs == [125400, None]                       # 999999 = open-ended
+    assert g.select(118, "006-001", 125026) is None               # never against itself
+    assert g.select(118, "006-001", 110000) is None               # nothing covers it
+    assert g.select(999, "006-001", 125846) is None               # no declaration for the source
+
+
+def test_new_golden_declaration_makes_reports_stale(tmp_path):
+    register("ks_golden")(type("KSGolden", (Fake,), {
+        "__init__": lambda self, **kw: Fake.__init__(self, "ks", {"A": BAD})}))
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(textwrap.dedent(f"""
+        store: {tmp_path}/store
+        llm: false
+        subsystems:
+          CRV: {{sid: 118, source_version: "006-001", dataset_dir: /nonexistent,
+                 items: [A], detectors: [{{type: ks_golden}}]}}
+    """))                                                          # no references: -> golden
+    reader = FakeGoldenReader([_golden_row(4, 125026, 120000)])
+    from dqm_assistant.service import Service
+    s = Service(str(cfg), use_llm=False, reader=reader)
+    rep = s.assess_run(125846, "CRV")
+    assert rep["verdict"] == "BAD" and s.get_reference(125846, "CRV")["key"] == "golden-sid118@v4"
+    assert s.get_findings(125846, "CRV")[0]["reference"] == "golden-sid118@v4"
+    assert s.is_current("CRV", 125846)
+
+    reader.rows.append(_golden_row(9, 125700, 125600))           # an expert commits a new golden
+    s.golden._rows.clear()                                         # (the cache would expire)
+    assert not s.is_current("CRV", 125846)
+    assert s.assess_run(125846, "CRV")["fingerprint"] == s.fingerprint("CRV")
+    assert s.get_findings(125846, "CRV")[0]["reference"] == "golden-sid118@v9"
+
+
+def test_vision_sees_golden_scaled_to_the_run():
+    import hist as H
+    from dqm_assistant.detectors.vision import _comparable_reference
+    from dqm_assistant.references import Reference
+    h = H.Hist.new.Reg(4, 0, 4).Double(); h.fill([0, 1, 1, 2] * 100)
+    ref = H.Hist.new.Reg(4, 0, 4).Double(); ref.fill([0, 1, 1, 2] * 300)   # 1200 entries: scaled
+    golden = Reference(id="g", version=4, source_version="006-001", run_type="any",
+                       valid_runs=[1, None], runs=[125026], status="approved", origin="golden",
+                       files=["dqm.mu2e.cosmics_crv.crvreco-006-001-file.125026_000001-001.root"])
+    scaled, label = _comparable_reference(h, ref, ctx(reference=golden))
+    assert scaled.values().sum() == h.values().sum()
+    assert label == "125026 subrun 1 (golden file, scaled to this run's entries)"
+    same, label = _comparable_reference(h, ref, ctx())                 # YAML whole-run reference
+    assert same is ref and label == str(ctx().reference_runs[0])
+
+
+def _error_ctx(bits, headers):
+    """A context whose hists hold an errorBits category histogram and an activeFebCount."""
+    import hist as H
+    labels = ["FEBuBMismatch", "FEBBufferIssue", "FEBOverflow", "Group1Issue", "Group2Issue",
+              "Group3Issue", "uBMatchError", "Truncation"]
+    eb = H.Hist.new.StrCat(labels).Double()
+    for i, c in enumerate(bits):
+        if c:
+            eb.fill([labels[i]], weight=c)
+    af = H.Hist.new.Reg(30, 0, 30).Double(); af.fill([6, 24], weight=headers / 2)
+
+    class Hists:
+        def hist(self, run, item):
+            return {"crvStatusDQM/errorBits": eb, "crvStatusDQM/activeFebCount": af}.get(item)
+    c = ctx(); c.items = ["crvStatusDQM/errorBits", "crvStatusDQM/activeFebCount"]; c.hists = Hists()
+    return c
+
+
+def test_error_bits_rule_ignores_bit0_and_flags_bits_1_to_7():
+    from dqm_assistant.detectors.error_bits import ErrorBitsRule
+    rule = ErrorBitsRule()
+    flood = rule.assess(_error_ctx([8_000_000, 0, 0, 3, 2, 0, 0, 1], 8_000_000))[0]
+    assert flood.flag == GOOD and flood.evidence["over_limit"] == []          # bit 0 alone: GOOD
+    assert "not judged" in flood.evidence["reading"]
+    bad = rule.assess(_error_ctx([0, 0, 0, 200_000, 0, 0, 0, 0], 8_000_000))[0]
+    assert bad.flag == BAD and bad.evidence["over_limit"] == ["Group1Issue"]  # 2.5% >= 1%
+    assert bad.reference is None
+    no_hdr = _error_ctx([0] * 8, 0)
+    assert rule.assess(no_hdr)[0].flag == UNSURE
+
+
+def test_exclude_keeps_a_method_off_an_item():
+    from dqm_assistant.detectors.base import Detector
+
+    class D(Detector):
+        def assess(self, ctx):
+            return self.items(ctx)
+    assert D(exclude=["B"]).assess(ctx()) == ["A", "C"]
+
+
+def test_vision_does_not_scale_a_nearly_empty_golden():
+    import hist as H
+    from dqm_assistant.detectors.vision import _comparable_reference
+    from dqm_assistant.references import Reference
+    h = H.Hist.new.Reg(8, 0, 8).Double(); h.fill([0] * 5000)
+    ref = H.Hist.new.Reg(8, 0, 8).Double(); ref.fill([3, 3, 4, 7] * 2 + [5, 7])
+    golden = Reference(id="g", version=4, source_version="006-001", run_type="any",
+                       valid_runs=[1, None], runs=[125026], status="approved", origin="golden",
+                       files=["dqm.mu2e.cosmics_crv.crvreco-006-001-file.125026_000001-001.root"])
+    same, label = _comparable_reference(h, ref, ctx(reference=golden))
+    assert same is ref and label == "125026 subrun 1 (golden file, 10 entries, not scaled)"
+
+
+def test_reference_free_method_flag_is_not_blamed_on_the_reference():
+    """Flagged against the same reference in every recent run: suspect the reference -- unless a
+    method that uses no reference flags it too."""
+    ks = Fake("ks", {"A": BAD, "B": BAD})
+    cnn = Fake("cnn", {"A": BAD, "B": GOOD}, needs_ref=False, false_alarms=())
+    history = [(r, [Finding(run=r, subsystem="CRV", item=i, method="ks", method_version="0",
+                            flag=BAD, reference=REF.key) for i in ("A", "B")]) for r in range(190, 196)]
+    rep, _ = assessor.assess(ctx(), [ks, cnn], history)
+    by = {g.key: g.cls for g in rep.groups}
+    assert REFERENCE_ARTEFACT in by.values()                     # B: only ks, ks needs the reference
+    assert PERSISTENT in by.values()                             # A: cnn agrees, no reference involved
+
+
+def test_confident_real_problem_is_bad_even_with_a_suspect_reference_elsewhere():
+    ks = Fake("ks", {"A": BAD, "B": BAD})
+    cnn = Fake("cnn", {"A": BAD, "B": GOOD}, needs_ref=False, false_alarms=())
+    history = [(r, [Finding(run=r, subsystem="CRV", item=i, method="ks", method_version="0",
+                            flag=BAD, reference=REF.key) for i in ("A", "B")]) for r in range(190, 196)]
+    rep, _ = assessor.assess(ctx(), [ks, cnn], history)
+    assert rep.verdict == "BAD"
+
+
+def test_plot_tools_return_caption_and_png(tmp_path):
+    """plot_histogram: [caption, PNG ImageContent], the golden overlay named in the caption."""
+    import hist as H
+    from dqm_assistant import server
+    from dqm_assistant.service import Service
+    register("ks_img")(type("KSImg", (Fake,), {
+        "__init__": lambda self, **kw: Fake.__init__(self, "ks", {"A": BAD})}))
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text(textwrap.dedent(f"""
+        store: {tmp_path}/store
+        llm: false
+        subsystems:
+          CRV: {{sid: 118, source_version: "006-001", dataset_dir: /nonexistent,
+                 items: [A], detectors: [{{type: ks_img}}]}}
+    """))
+    s = Service(str(cfg), use_llm=False, reader=FakeGoldenReader([_golden_row(4, 125026, 120000)]))
+    run_h = H.Hist.new.Reg(10, 0, 10, label="x").Double(); run_h.fill([1, 2, 2, 3] * 500)
+    ref_h = H.Hist.new.Reg(10, 0, 10, label="x").Double(); ref_h.fill([1, 2, 3] * 400)
+
+    class Hists:
+        def hist(self, run, item): return run_h if item == "A" else None
+        def any_hist(self, run, item): return self.hist(run, item)
+        def file_hist(self, names, item): return ref_h if item == "A" else None
+        def any_file_hist(self, names, item): return self.file_hist(names, item)
+        def is_mean(self, item): return False
+    s.hists = lambda sub: Hists()
+    server._svc = s
+    s.assess_run(125846, "CRV")
+    caption, img = server.plot_histogram(125846, "A")
+    assert "golden run 125026 subrun 1" in caption and "ks BAD" in caption
+    content = img.to_image_content()
+    assert content.mime_type == "image/png"
+    import base64
+    assert base64.b64decode(content.data)[:8] == b"\x89PNG\r\n\x1a\n"
+    from mcp.server.mcpserver.exceptions import ToolError
+    with pytest.raises(ToolError, match="list_histograms"):
+        server.plot_histogram(125846, "nope")

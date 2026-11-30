@@ -35,15 +35,22 @@ class RunContext:
         return self.reference.runs if self.reference else []
 
     def hist(self, item: str):
-        return self.hists.hist(self.run, item)
+        h = getattr(self.hists, "any_hist", None)          # any histogram in the file, not only
+        return h(self.run, item) if h else self.hists.hist(self.run, item)   # the configured ones
 
     def reference_hist(self, item: str):
-        return self.hists.summed(self.reference.runs, item) if self.reference else None
+        if not self.reference:
+            return None
+        if self.reference.files:                        # a golden file: exactly that file
+            f = getattr(self.hists, "any_file_hist", None) or self.hists.file_hist
+            return f(self.reference.files, item)
+        return self.hists.summed(self.reference.runs, item)
 
     def summary(self) -> Dict[str, Any]:
         return {"run": self.run, "subsystem": self.subsystem, "source_version": self.source_version,
                 "run_type": self.run_type, "period": self.period, "reference": self.reference_id,
-                "reference_runs": self.reference_runs, **self.extra}
+                "reference_runs": self.reference_runs,
+                "reference_files": self.reference.files if self.reference else [], **self.extra}
 
 
 def period_for(run: int, periods_csv: Optional[str]) -> Optional[str]:

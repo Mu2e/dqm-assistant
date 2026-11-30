@@ -13,7 +13,8 @@ from dqm_assistant.context import RunContext, period_for
 from dqm_assistant.detectors import build
 from dqm_assistant.histsource import HistSource
 from dqm_assistant.llm import maybe_llm
-from dqm_assistant.references import Registry
+from dqm_assistant.provenance import fingerprint, provenance
+from dqm_assistant.references import GoldenRegistry, Registry
 from dqm_assistant.store import Store
 
 
@@ -37,11 +38,21 @@ class Service:
         base = Path(config_path).resolve().parent
         here = lambda p: str(base / Path(p).expanduser()) if p else p   # relative to the config file
         self.store = Store(here(cfg["store"]))
-        self.registry = Registry.load(here(cfg["references"]))
         self.history_runs = cfg.get("history_runs", 10)
         self.cache_dir = here(cfg.get("cache"))
         self.llm = maybe_llm(use_llm and cfg.get("llm", True))
         self.reader = reader if reader is not None else self._reader()
+        # references: "golden" (default) = dqm.golden in the DQM database; else a YAML registry path
+        refs = cfg.get("references", "golden")
+        if refs == "golden":
+            self.golden: Optional[GoldenRegistry] = GoldenRegistry(self.reader)
+            self.registry, refs_path = None, None
+        else:
+            self.golden, refs_path = None, here(refs)
+            self.registry = Registry.load(refs_path)
+        self.provenance = {name: provenance(s, refs_path, self.llm is not None)
+                           for name, s in cfg["subsystems"].items()}
+        self._sids = {name: s["sid"] for name, s in cfg["subsystems"].items()}
         self.subsystems: Dict[str, Subsystem] = {}
         for name, s in cfg["subsystems"].items():
             routine, on_demand = [], []
@@ -78,24 +89,56 @@ class Service:
         rt, period = self.run_type(run, sub), period_for(run, sub.periods)
         return RunContext(run=run, subsystem=subsystem, sid=sub.sid, source_version=sub.source_version,
                           items=items or sub.items, hists=self.hists(sub), run_type=rt, period=period,
-                          reference=self.registry.select(sub.source_version, run, rt, period),
-                          reader=self.reader)
+                          reference=self.reference(run, sub, rt, period), reader=self.reader)
+
+    def reference(self, run: int, sub: Subsystem, run_type: str = "any", period=None):
+        if self.golden is not None:
+            return self.golden.select(sub.sid, sub.source_version, run)
+        return self.registry.select(sub.source_version, run, run_type, period)
+
+    def fingerprint(self, subsystem: str) -> str:
+        """Of the config, methods, packages and references. With golden references the source's
+        declarations are part of it, so a newly committed golden file makes old reports stale."""
+        prov = self.provenance[subsystem]
+        if self.golden is not None:
+            prov = {**prov, "golden": self.golden.declarations(self._sids[subsystem])}
+        return fingerprint(prov)
 
     # ---------------------------------------------------------------- the tool bodies
+    def is_current(self, subsystem: str, run: int, kind: str = "reports") -> bool:
+        """Was the stored result produced by the current config, methods and packages?"""
+        fp = self.fingerprint(subsystem)
+        if kind == "findings":
+            return self.store.findings_fingerprint(subsystem, run) == fp
+        rep = self.store.report(subsystem, run)
+        return rep is not None and rep.get("fingerprint") == fp
+
+    def _refresh_history(self, run: int, subsystem: str) -> None:
+        """Recompute stale findings of the runs used as history, so that new / persistent is
+        judged with the same methods as `run`. Findings do not depend on history."""
+        sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
+        for r, _ in self.store.previous(subsystem, run, self.history_runs):
+            if not self.is_current(subsystem, r, "findings"):
+                findings, _, _ = assessor.gather(sub.detectors, self.context(r, subsystem))
+                self.store.save_findings(subsystem, r, findings, fp)
+
     def assess_run(self, run: int, subsystem: str, refresh: bool = False) -> dict:
-        if not refresh and (cached := self.store.report(subsystem, run)):
-            return cached
-        sub = self.subsystems[subsystem]
+        """The stored report if it is current, else a fresh one (stale reports are never served)."""
+        if not refresh and self.is_current(subsystem, run):
+            return self.store.report(subsystem, run)
+        sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
+        self._refresh_history(run, subsystem)
         ctx = self.context(run, subsystem)
         history = self.store.previous(subsystem, run, self.history_runs)
         report, findings = assessor.assess(ctx, sub.detectors, history, self.llm)
-        self.store.save_findings(subsystem, run, findings)
-        d = report.to_dict()
+        self.store.save_findings(subsystem, run, findings, fp)
+        d = {**report.to_dict(), "fingerprint": fp,
+             "assessed_with": {k: self.provenance[subsystem][k] for k in ("dqm_assistant", "packages")}}
         self.store.save_report(subsystem, run, d)
         return d
 
     def get_findings(self, run: int, subsystem: str, method: Optional[str] = None) -> List[dict]:
-        fs = self.store.findings(subsystem, run)
+        fs = self.store.findings(subsystem, run) if self.is_current(subsystem, run, "findings") else None
         if fs is None:
             self.assess_run(run, subsystem)
             fs = self.store.findings(subsystem, run) or []
@@ -117,7 +160,8 @@ class Service:
                 for f in self.store.findings(subsystem, r) or []:
                     if f.item == item and method in (None, f.method):
                         rows.append({"run": r, "method": f.method, "flag": f.flag, "score": f.score,
-                                     "reference": f.reference})
+                                     "reference": f.reference,
+                                     "stale": not self.is_current(subsystem, r, "findings")})
         return rows
 
     def list_flagged(self, subsystem: str, since_run: int = 0, cls: Optional[str] = None) -> List[dict]:
@@ -129,6 +173,7 @@ class Service:
             gs = [g for g in rep["groups"] if cls in (None, g["cls"])]
             if gs:
                 out.append({"run": r, "verdict": rep["verdict"],
+                            "stale": rep.get("fingerprint") != self.fingerprint(subsystem),
                             "groups": [{"name": g["name"] or g["key"], "cls": g["cls"]} for g in gs]})
         return out
 

@@ -27,9 +27,9 @@ git clone git@github.com:sophiemiddleton/dqm-assistant.git && cd dqm-assistant
 | Package | From | Why |
 |---|---|---|
 | this repo's `assistant/` and `tranad-score/` | editable | the server and the TranAD scorer |
-| `mu2e-dqm[hist,evaluate]` | [Mu2e/DQM](https://github.com/Mu2e/DQM) @ v2.1.3 | DQM database reader, histogram reading, evaluator API |
-| `mu2e-histcompare[vision]` | [mu2e-histcompare](https://github.com/sophiemiddleton/mu2e-histcompare) @ main | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
-| `mu2e_tranad` | [mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ 961d4ab | TranAD evaluation (`--tranad`) |
+| `mu2e-dqm[hist,evaluate]` | [sophiemiddleton/DQM](https://github.com/sophiemiddleton/DQM/tree/tranad-evaluator) @ 95f3e39: Mu2e/DQM v2.1.8 + the TranAD evaluator, until it is merged upstream | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
+| `mu2e-histcompare[vision]` | [mu2e-histcompare](https://github.com/sophiemiddleton/mu2e-histcompare) @ 161693f | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
+| `mu2e_tranad` | [mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ 95b50db | TranAD evaluation (`--tranad`) |
 | `mcp`, `torch` (CPU), ... | PyPI | |
 
 Each git source is a pinned default that can be overridden with an environment variable

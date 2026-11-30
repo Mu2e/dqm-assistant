@@ -17,6 +17,10 @@ configuration), `ecl` (shift logbook), `kb` (DocDB).
 3. Drill down only when asked or when a group's confidence is low:
    - `get_findings(run, method=...)` for raw scores and evidence;
    - `history(item, run_min, run_max)` for "since when?";
+   - `assess_run` never returns a stale report: if the methods, models or references changed
+     since a run was assessed, it reassesses (slower, tens of seconds). `history` and
+     `list_flagged` read stored results as they are and mark old ones `stale: true`; call
+     `assess_run` on such a run before relying on it;
    - `compare(run, item, method=...)` for one fresh comparison.
    - On-demand methods (`list_methods` shows `on_demand: true`, e.g. `vision`) are not part of
      `assess_run`. Use one with `compare` when the user asks what exactly is wrong with a
@@ -26,6 +30,28 @@ configuration), `ecl` (shift logbook), `kb` (DocDB).
      on the run.
 4. Context the report does not have: `ecl` entries in the run's time window; `runs.get_run`
    if the run type looks wrong.
+
+## Showing plots
+
+The plot tools return a caption and a PNG. Genesis shows the PNG as a figure; in Slack, post
+it with `slack__show_image`. The caption says what is drawn, so quote it if you cannot see
+the image.
+
+- "what is wrong with run N?" after `assess_run`: `plot_run(run)`, one panel per flagged
+  histogram with the golden reference in grey. Show it when the verdict is not GOOD.
+- "show me plot X for run N": `plot_histogram(run, item)`. Any histogram in the DQM file
+  works, not only the assessed ones. Turn the user's words into an item with
+  `list_histograms(contains=...)` ("channel occupancy" is crvDigiDQM/crvDigisPerChannel, "PE"
+  is crvRecoDQM/PEr, "MPV" crvRecoDQM/crvPEsMPV, "peak ADC" crvDigiDQM/h1_peakAdc, "error
+  bits" crvStatusDQM/errorBits).
+- "since when?" or a trend in a number: `plot_metric(metric, run_min, run_max)` with the
+  metric a TranAD finding names (e.g. crvCoincidencesClusters/CCR1). Values of -1 are "not
+  computed" and are left out; the caption counts them.
+
+If you cannot see images, describe a plot only with what its caption says (numbers, runs,
+limits): never guess what the picture looks like. A plot shows; it does not judge. Say what the user should look at in it (the grey reference
+vs the run), and take the verdict from assess_run or compare, never from your reading of the
+picture alone.
 
 ## How to read the verdict
 

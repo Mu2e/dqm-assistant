@@ -9,6 +9,8 @@ subsystem in the config.
 
 from __future__ import annotations
 
+import re
+
 from typing import List, Optional
 
 from dqm_assistant.context import RunContext
@@ -55,14 +57,37 @@ class VisionDetector(Detector):
             os.environ.setdefault("LITELLM_API_KEY", key)
         reviewer = vision.make_reviewer(self.model, self.base_url, self.effort)
         out = []
-        for item in ctx.items:
+        for item in self.items(ctx):
             fields = _hc.base(self, ctx, item)
             instr, h, ref = self.plots.get(short_name(item)), ctx.hist(item), ctx.reference_hist(item)
             if instr is None or h is None or ref is None:
                 out.append(_hc.unsure(fields, "no instructions for this plot" if instr is None else
                                       "histogram missing" if h is None else "no reference"))
                 continue
+            ref, ref_label = _comparable_reference(h, ref, ctx)
             r = vision.compare(h, ref, item, instr, reviewer, run=str(ctx.run),
-                               ref_run=str(ctx.reference_runs[0]), run_type=ctx.run_type)
+                               ref_run=ref_label, run_type=ctx.run_type)
             out.append(_hc.to_finding(r, fields, text=r.detail))
         return out
+
+
+MIN_SCALE_ENTRIES = 1000
+
+
+def _comparable_reference(h, ref, ctx, min_entries: int = MIN_SCALE_ENTRIES):
+    """The model sees each plot in absolute counts. A golden reference is one file (a subrun),
+    the run is all its subruns summed, so the golden plot is scaled to the run's entries and
+    labelled so -- otherwise every plot looks ~100x low. A whole-run reference is shown as is.
+
+    A golden plot with few entries is not scaled: scaling 10 entries up to millions turns a
+    nearly empty plot (errorBits) into a large spurious pattern that contradicts the
+    instructions. It is shown as it is, with its entry count in the label."""
+    run = str(ctx.reference_runs[0]) if ctx.reference_runs else "reference"
+    if not (ctx.reference and ctx.reference.origin == "golden"):
+        return ref, run
+    m = re.search(r"\.(\d{6})_(\d{6})", ctx.reference.files[0])
+    sub = f" subrun {int(m.group(2))}" if m else ""
+    n, nref = float(h.values().sum()), float(ref.values().sum())
+    if nref < min_entries:
+        return ref, f"{run}{sub} (golden file, {nref:.0f} entries, not scaled)"
+    return ref * (n / nref), f"{run}{sub} (golden file, scaled to this run's entries)"

@@ -107,13 +107,16 @@ def classify(g: Group, ctx: RunContext, history, cards: Dict[str, MethodCard]) -
         g.onset_is_lower_bound = g.onset_run is not None and bounded
 
     ref_methods = [m for m in g.methods_bad if cards.get(m) and cards[m].needs_reference]
+    # A bad reference explains only flags from methods that use it: when a reference-free method
+    # (hydra, a rule, tranad) flags the group too, the reference cannot be the explanation.
+    only_ref_methods = bool(ref_methods) and len(ref_methods) == len(g.methods_bad)
     same_ref = _flagged_in(history, g, ctx.reference_id) if ctx.reference_id else []
     single = len(g.methods_bad) == 1 and g.methods_good
     known_fa = single and cards.get(g.methods_bad[0]) and cards[g.methods_bad[0]].false_alarms
 
     if ctx.run_type in EXPECTED_RUN_TYPES:
         g.cls, g.reason = EXPECTED, f"run type is {ctx.run_type}"
-    elif (ref_methods and len(history) >= MIN_HISTORY_FOR_REFERENCE
+    elif (only_ref_methods and len(history) >= MIN_HISTORY_FOR_REFERENCE
           and len(same_ref) >= REFERENCE_SUSPECT_FRACTION * len(history)):
         g.cls = REFERENCE_ARTEFACT
         g.reason = (f"flagged against {ctx.reference_id} in {len(same_ref)}/{len(history)} recent runs; "
@@ -153,10 +156,10 @@ def verdict(groups: Sequence[Group], not_checked: Sequence[str], checked: Sequen
     if not checked:
         return "NEEDS-EXPERT"                         # nothing judged the run: never call it GOOD
     real = [g for g in groups if g.cls in (NEW, PERSISTENT)]
-    if any(g.cls == REFERENCE_ARTEFACT for g in groups):
+    if real and any(g.confidence != "low" for g in real):
+        return "BAD"                                  # a suspect reference elsewhere does not undo it
+    if real or any(g.cls == REFERENCE_ARTEFACT for g in groups):
         return "NEEDS-EXPERT"
-    if real:
-        return "BAD" if any(g.confidence != "low" for g in real) else "NEEDS-EXPERT"
     if unjudged(configured, checked):
         return "NEEDS-EXPERT"
     return "GOOD"

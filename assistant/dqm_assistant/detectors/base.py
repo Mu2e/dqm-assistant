@@ -34,12 +34,18 @@ class Detector(ABC):
     version: str = "0"
     card: MethodCard
 
-    def __init__(self, **options):
+    def __init__(self, exclude=(), **options):
         self.options = options
+        self.exclude = frozenset(exclude)    # config `exclude: [item, ...]`: items this method skips
 
     @property
     def method_id(self) -> str:
         return self.name
+
+    def items(self, ctx: RunContext) -> List[str]:
+        """The run's items this method judges. An excluded item gets no finding at all (not
+        UNSURE): the method is simply not used for it."""
+        return [i for i in ctx.items if i not in self.exclude]
 
     @abstractmethod
     def assess(self, ctx: RunContext) -> List[Finding]:

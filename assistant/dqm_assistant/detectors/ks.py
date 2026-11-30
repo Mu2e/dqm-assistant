@@ -39,7 +39,7 @@ class KSDetector(Detector):
         from mu2e_histcompare import ks
 
         out = []
-        for item in ctx.items:
+        for item in self.items(ctx):
             fields = _hc.base(self, ctx, item)
             h, ref = ctx.hist(item), ctx.reference_hist(item)
             if h is None or ref is None:
