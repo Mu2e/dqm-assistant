@@ -4,9 +4,12 @@
 #   start-stdio.sh [CONFIG]       CONFIG defaults to $DQM_ASSISTANT_CONFIG,
 #                                 then /exp/mu2e/data/users/$USER/dqm-assistant/config.yaml
 #
-# Python: the venv that ../install.sh built, $DQM_ASSISTANT_VENV (default: .venv at the
-# repository root). Alternatively set DQM_ASSISTANT_ENV to a script that sets up an
-# environment where `python3` has dqm_assistant's dependencies; it is sourced instead.
+# Python, first match wins:
+#   $MCP_PYTHON           an interpreter (the aitools MCP registry convention)
+#   $DQM_ASSISTANT_ENV    a script that sets up an environment where `python3` has
+#                         dqm_assistant's dependencies; it is sourced
+#   $DQM_ASSISTANT_VENV   a venv (default: .venv, else venv/, at the repository root -- the
+#                         latter is where `install.sh --release` puts it)
 #
 # On stdio, standard output carries the MCP messages and nothing else: anything an
 # environment script prints goes to stderr, and the server's own log to $DQM_ASSISTANT_LOG
@@ -22,12 +25,18 @@ log="${DQM_ASSISTANT_LOG:-$(dirname "$config")/server.log}"
 
 [[ -r "$config" ]] || { echo "dqm-assistant: no config at $config" >&2; exit 2; }
 
-if [[ -n "${DQM_ASSISTANT_ENV:-}" ]]; then
+if [[ -n "${MCP_PYTHON:-}" ]]; then
+  py="$MCP_PYTHON"
+  [[ -x "$py" ]] || { echo "dqm-assistant: MCP_PYTHON=$py is not executable" >&2; exit 2; }
+elif [[ -n "${DQM_ASSISTANT_ENV:-}" ]]; then
   source "$DQM_ASSISTANT_ENV" >&2 2>&1 || { echo "dqm-assistant: env setup failed ($DQM_ASSISTANT_ENV)" >&2; exit 2; }
   export PYTHONPATH="$here:$here/../tranad-score:${PYTHONPATH:-}"
   py=python3
 else
-  venv="${DQM_ASSISTANT_VENV:-$here/../.venv}"
+  venv="${DQM_ASSISTANT_VENV:-}"
+  if [[ -z "$venv" ]]; then
+    venv="$here/../.venv"; [[ -x "$venv/bin/python" ]] || venv="$here/../venv"
+  fi
   py="$venv/bin/python"
   [[ -x "$py" ]] || { echo "dqm-assistant: no venv at $venv (run install.sh, or set DQM_ASSISTANT_VENV)" >&2; exit 2; }
 fi

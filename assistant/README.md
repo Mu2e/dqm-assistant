@@ -43,6 +43,18 @@ $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 $PY -m dqm_assistant.server --config $CFG --http --port 8030       # HTTP, next to the other servers
 ```
 
+### Central install (aitools MCP layout)
+
+Same layout as `aitools/mcp/dqm`: versioned releases, a `current` link, and a registry file
+in the `mcpServers` format that `write_joint_registry.sh` and Cline-style clients read.
+
+```bash
+../install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
+```
+
+The entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports). Each user
+still needs their own config; relative paths in it resolve against the config file.
+
 ### In hep-genesis (Mu2e aitools harness)
 
 The harness is `aitools/harness/hep-genesis` (github.com/Mu2e/aitools). Install it per its
@@ -55,7 +67,7 @@ Add server in the web UI):
  "command": "/abs/path/dqm-assistant/assistant/start-stdio.sh"}
 ```
 
-`start-stdio.sh` runs the server in the venv from `install.sh` (`$DQM_ASSISTANT_VENV`, default
+`start-stdio.sh` runs the server with `$MCP_PYTHON` if set, else the venv from `install.sh` (`$DQM_ASSISTANT_VENV`, default
 `../.venv`), and reads
 `/exp/mu2e/data/users/$USER/dqm-assistant/config.yaml` (or `$DQM_ASSISTANT_CONFIG`). The skill
 (`skills/mu2e-dqm.md`, frontmatter dropped) is sent as the server's MCP instructions, so no

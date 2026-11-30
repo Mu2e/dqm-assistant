@@ -3,8 +3,17 @@
 # anyone's other code are needed.
 #
 #   ./install.sh [DEST] [--tranad] [--hydra] [--python VERSION]
+#   ./install.sh --release TARGET_ROOT VERSION [--group GROUP] [--tranad] [--hydra] [--python VERSION]
 #
 #   DEST       the venv to create or update (default: .venv in this repository)
+#   --release  a central install in the aitools MCP layout (as aitools/mcp/dqm):
+#                TARGET_ROOT/releases/VERSION/       a copy of this repository, with venv/
+#                TARGET_ROOT/current -> releases/VERSION
+#                TARGET_ROOT/registry/mcp-servers.json   entry "dqm-assistant"
+#                TARGET_ROOT/install-VERSION.log
+#              e.g. ./install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
+#              An existing release is never overwritten: use a new VERSION.
+#   --group    with --release: chgrp TARGET_ROOT to GROUP, group-writable, setgid directories
 #   --tranad   also install TranAD: tranad-score, mu2e_tranad and torch (CPU)
 #   --hydra    also install torch (CPU), for the hydra histogram detector
 #   --python   Python for the venv (default 3.12; uv downloads it if needed)
@@ -26,18 +35,62 @@
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 
-dest="" tranad=0 hydra=0 python=3.12
+dest="" tranad=0 hydra=0 python=3.12 release=0 group="" pos=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) sed -n '2,/^$/s/^# \{0,1\}//p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    --release) release=1; shift ;;
+    --group) group="${2:?--group needs a name}"; shift 2 ;;
     --tranad) tranad=1; shift ;;
     --hydra) hydra=1; shift ;;
     --python) python="${2:?--python needs a version}"; shift 2 ;;
     -*) echo "unknown option $1" >&2; exit 2 ;;
-    *) [[ -z "$dest" ]] || { echo "one DEST only" >&2; exit 2; }; dest="$1"; shift ;;
+    *) pos+=("$1"); shift ;;
   esac
 done
-dest="${dest:-$here/.venv}"
+
+if (( release )); then
+  [[ ${#pos[@]} -eq 2 ]] || { echo "--release needs TARGET_ROOT VERSION" >&2; exit 2; }
+  target="$(mkdir -p "${pos[0]}" && cd "${pos[0]}" && pwd -P)" version="${pos[1]}"
+  rel="$target/releases/$version"
+  [[ ! -e "$rel" ]] || { echo "release $rel exists; use a new VERSION" >&2; exit 2; }
+  mkdir -p "$target/releases" "$target/registry"
+  exec > >(tee -a "$target/install-$version.log") 2>&1
+  echo "Installing dqm-assistant $version ($(git -C "$here" describe --always --dirty 2>/dev/null || echo no-git)) to $rel"
+  rsync -a --exclude=.git --exclude=.venv --exclude=venv --exclude=.uv --exclude=.uv-python \
+    --exclude=__pycache__ --exclude=.pytest_cache --exclude='*.egg-info' --exclude=var/ \
+    --exclude=config.yaml "$here/" "$rel/"
+  flags=(--python "$python"); (( tranad )) && flags+=(--tranad); (( hydra )) && flags+=(--hydra)
+  "$rel/install.sh" "$rel/venv" "${flags[@]}"
+  MCP_PYTHON="$rel/venv/bin/python" "$rel/scripts/start_mcp.sh" --check
+  ln -sfn "$rel" "$target/current"
+  cat > "$target/registry/mcp-servers.json" <<JSON
+{
+  "mcpServers": {
+    "dqm-assistant": {
+      "command": "$target/current/scripts/start_mcp.sh",
+      "env": {
+        "MCP_PYTHON": "$target/current/venv/bin/python"
+      }
+    }
+  }
+}
+JSON
+  if [[ -n "$group" ]]; then
+    chgrp -R "$group" "$target"
+    chmod -R g+rwX "$target"
+    find "$target" -type d -exec chmod g+s {} +
+  fi
+  echo
+  echo "Done: $target/current -> $rel"
+  echo "  registry:    $target/registry/mcp-servers.json"
+  echo "  hep-genesis: {\"name\": \"dqm-assistant\", \"transport\": \"stdio\", \"command\": \"$target/current/scripts/start_mcp.sh\"}"
+  echo "  each user still needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
+  exit 0
+fi
+
+[[ ${#pos[@]} -le 1 ]] || { echo "one DEST only" >&2; exit 2; }
+dest="${pos[0]:-$here/.venv}"
 
 DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@v2.1.3#subdirectory=python}"
 MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@main}"

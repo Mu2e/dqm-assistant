@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import yaml
@@ -33,10 +34,12 @@ class Subsystem:
 class Service:
     def __init__(self, config_path: str, use_llm: bool = True, reader=None):
         cfg = yaml.safe_load(open(config_path))
-        self.store = Store(cfg["store"])
-        self.registry = Registry.load(cfg["references"])
+        base = Path(config_path).resolve().parent
+        here = lambda p: str(base / Path(p).expanduser()) if p else p   # relative to the config file
+        self.store = Store(here(cfg["store"]))
+        self.registry = Registry.load(here(cfg["references"]))
         self.history_runs = cfg.get("history_runs", 10)
-        self.cache_dir = cfg.get("cache")
+        self.cache_dir = here(cfg.get("cache"))
         self.llm = maybe_llm(use_llm and cfg.get("llm", True))
         self.reader = reader if reader is not None else self._reader()
         self.subsystems: Dict[str, Subsystem] = {}
@@ -48,7 +51,7 @@ class Service:
             self.subsystems[name] = Subsystem(
                 name=name, sid=s["sid"], source_version=s["source_version"],
                 dataset_dir=s["dataset_dir"], items=s["items"], mean=s.get("mean", []),
-                detectors=routine, on_demand=on_demand, periods=s.get("periods"),
+                detectors=routine, on_demand=on_demand, periods=here(s.get("periods")),
                 default_run_type=s.get("default_run_type", "cosmics"))
         self._hists: Dict[str, HistSource] = {}
 

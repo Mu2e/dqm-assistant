@@ -1,4 +1,5 @@
 # dqm-assistant configuration. Copy to config.yaml and adjust paths.
+# Relative paths in store, cache, references and periods are relative to this file.
 store: ./var/store            # findings + reports per run (JSON)
 cache: ./var/cache            # summed run histograms
 references: ./references.yaml

@@ -424,3 +424,25 @@ def test_on_demand_method_only_runs_through_compare(tmp_path):
     assert {f["method"] for f in s.get_findings(200, "CRV")} == {"ks"}
     assert [f["flag"] for f in s.compare(200, "A", "CRV", method="vision")] == [BAD]
     assert {(m["name"], m["on_demand"]) for m in s.list_methods("CRV")} == {("ks", False), ("vision", True)}
+
+
+def test_config_paths_relative_to_config_file(tmp_path, monkeypatch):
+    """store/cache/references resolve against the config's directory, not the cwd (MCP clients
+    start the server from anywhere)."""
+    d = tmp_path / "cfgdir"
+    d.mkdir()
+    (d / "refs.yaml").write_text("[]\n")
+    (d / "c.yaml").write_text(textwrap.dedent("""
+        store: ./var/store
+        cache: var/cache
+        references: refs.yaml
+        llm: false
+        subsystems: {}
+    """))
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    from dqm_assistant.service import Service
+    s = Service(str(d / "c.yaml"), use_llm=False, reader=False)
+    assert s.store.root == d / "var" / "store"
+    assert s.cache_dir == str(d / "var" / "cache")
