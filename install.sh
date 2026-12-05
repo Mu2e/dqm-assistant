@@ -87,9 +87,17 @@ JSON
   fi
   echo
   echo "Done: $target/current -> $rel"
+  echo
+  echo "stdio (one process per user, each with their own config and store):"
   echo "  registry:    $target/registry/mcp-servers.json"
   echo "  hep-genesis: {\"name\": \"dqm-assistant\", \"transport\": \"stdio\", \"command\": \"$target/current/scripts/start_mcp.sh\"}"
-  echo "  each user still needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
+  echo "  each user needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
+  echo
+  echo "HTTP (one service, one config, one store shared by every caller -- port 8011):"
+  echo "  $target/current/scripts/dqm-assistant-install-unit.sh \\"
+  echo "      --config <the service's config, OUTSIDE this tree> \\"
+  echo "      --mikey-keys-file <keys file> --port 8011"
+  echo "  mikey auth is required to serve HTTP; the script checks both before writing a unit."
   exit 0
 fi
 

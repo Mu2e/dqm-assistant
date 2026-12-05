@@ -119,7 +119,45 @@ in the `mcpServers` format that `write_joint_registry.sh` and Cline-style client
 ../install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
 ```
 
-The entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports).
+The stdio entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports).
+
+#### As an HTTP service (port 8011)
+
+One service, one config, one store — the production shape, registered in
+[`aitools/mcp/registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json)
+as `dqm-assistant` on **8011**, next to `dqm` (8001) … `agentlog` (8010):
+
+```bash
+mikey --keys-file <keys> generate <username> --note dqm-assistant      # per caller
+<deploy-root>/current/scripts/dqm-assistant-install-unit.sh \
+    --config /abs/path/to/the/service/config.yaml \
+    --mikey-keys-file <keys> --port 8011
+systemctl --user status dqm-assistant
+```
+
+The script renders a `systemd --user` unit into the release's own
+`share/dqm-assistant.service` and `systemctl --user link`s it, so the unit content lives with
+the code it starts and `~/.config` holds only a pointer — the same arrangement as
+`aitools/mcp/{dqm,memory,agentlog}`. It is safe to re-run after a redeploy or a changed flag;
+that picks up the new `ExecStart` but does not restart a running process.
+
+It refuses rather than render a unit that cannot work, which covers the two mistakes that are
+easy to make here: a missing mikey keys file (an empty one would 401 every request), and a
+config, store or cache **inside the release tree** (a new release is a fresh copy with
+`current` moved onto it, so the data would quietly stop being the data served). `--config` is
+required and has no default: it is what decides which store this instance owns.
+
+The unit also carries `UnsetEnvironment=PYTHONPATH`. A Mu2e login shell puts cvmfs
+site-packages on `PYTHONPATH`, where an older `typing_extensions` shadows the venv's and
+breaks `pydantic_core` — and so `mcp`, and so this server. systemd normally starts clean, but
+an `EnvironmentFile` or a user manager started from a set-up shell can reintroduce it.
+`aitools` solves the same problem in `sim-epochs/scripts/start_mcp.sh` with
+`MCP_PYTHONPATH_MODE=isolated`.
+
+Secrets stay out of the unit: `--env-file` takes anything that should not be in it, and the
+LLM gateway key is read from the service account's `~/.litellm_key` without any of this.
+`--no-llm` renders a server that cannot spend tokens whatever the config says.
+`loginctl enable-linger` is needed once, so the service survives logout.
 
 A release holds the code, never the data. `install.sh --release` rsyncs a fresh
 `releases/<version>/` and moves `current`, excluding `var/` and `config.yaml` precisely so
