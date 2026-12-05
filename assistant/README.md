@@ -40,8 +40,45 @@ CFG=/exp/mu2e/data/users/$USER/dqm-assistant/config.yaml
 $PY -m pytest -q tests                                             # offline: fake detectors
 $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 ./start-stdio.sh                                                   # stdio, for hep-genesis
-$PY -m dqm_assistant.server --config $CFG --http --port 8030       # HTTP, next to the other servers
+MIKEY_KEYS_FILE=/path/to/keys \
+  $PY -m dqm_assistant.server --config $CFG --http --port 8030     # HTTP, next to the other servers
 ```
+
+### Auth: mikey, required for HTTP
+
+Over HTTP the port is reachable by anyone who can route to it, and one call can cost minutes
+of CPU, LLM tokens, and a write to the shared store — so a bearer token is required, the same
+rule `memory-mcp` and `agentlog-mcp` apply. Auth comes from
+[mikey](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), which every Mu2e MCP shares,
+and is switched on by pointing `MIKEY_KEYS_FILE` at the keys file of the account serving the
+MCP:
+
+```bash
+mikey --keys-file /path/to/keys generate <username> --note "dqm-assistant"   # once per caller
+MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http --port 8030
+```
+
+`--http` without it does not start:
+
+```
+FAILED: --http requires mikey bearer-token auth, and MIKEY_KEYS_FILE is not set.
+```
+
+Callers then send `Authorization: Bearer <token>`; without one, or with a token that is not in
+the keys file, the endpoint answers 401. A client registers it the usual way:
+
+```bash
+claude mcp add --transport http --scope user dqm-assistant http://<host>:8030/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+**stdio needs no token** and ignores the variable: there is no Authorization header on a pipe,
+and the trust boundary is who may run the process. That keeps the test path as simple as it
+was.
+
+The key name is written to the log for `assess_run` and `compare` — the two calls that spend
+real time or money — so an expensive recomputation can be attributed afterwards. It is not
+access control: the store is shared, and every caller sees all of it.
 
 ### Which store: one per service (HTTP) or one per user (stdio)
 

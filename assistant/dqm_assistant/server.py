@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import logging
+import os
+import sys
 from pathlib import Path
 from typing import Optional
 
@@ -15,6 +18,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.types import Image
 
 from dqm_assistant.service import Service
+
+LOG = logging.getLogger("dqm_assistant.server")
 
 INSTRUCTIONS = """Data-quality assessment of Mu2e runs. Start with assess_run: it returns a stored
 report (verdict GOOD / BAD / NEEDS-EXPERT, issue groups with class and evidence, what was not
@@ -39,7 +44,45 @@ def _instructions() -> str:
     return text.strip() or INSTRUCTIONS
 
 
-mcp = MCPServer("dqm-assistant", instructions=_instructions())
+_AUTH_OFF_BECAUSE: Optional[str] = None
+
+
+def _auth_kwargs() -> dict:
+    """mikey bearer-token auth, the way every HTTP MCP in aitools turns it on.
+
+    `build_auth_kwargs()` reads MIKEY_KEYS_FILE and returns {} when it is unset,
+    so auth is off unless the environment asks for it -- and it has to be an
+    environment variable rather than a flag, because MCPServer is built here at
+    import time, before argparse runs. main() refuses to serve HTTP without it
+    and says which of the reasons below applied.
+
+    Stdio is unaffected either way: there is no Authorization header on a pipe,
+    and the trust boundary is simply who may run the process.
+
+    The path is checked here rather than handed straight to mikey because
+    KeyStore CREATES an empty keys file when the path does not exist (so that
+    `mikey add` can bootstrap one). For a server that would mean starting with
+    auth enabled and not one valid key -- every request 401, and nothing saying
+    the path was a typo.
+    """
+    global _AUTH_OFF_BECAUSE
+    path = os.environ.get("MIKEY_KEYS_FILE")
+    if not path:
+        _AUTH_OFF_BECAUSE = "MIKEY_KEYS_FILE is not set"
+        return {}
+    if not Path(path).is_file():
+        _AUTH_OFF_BECAUSE = (f"MIKEY_KEYS_FILE={path} does not exist (not created here on "
+                             "purpose: an empty keys file would 401 every request)")
+        return {}
+    try:
+        from mikey import build_auth_kwargs
+    except ImportError as e:
+        _AUTH_OFF_BECAUSE = f"the mikey package is not installed ({e})"
+        return {}
+    return build_auth_kwargs()
+
+
+mcp = MCPServer("dqm-assistant", instructions=_instructions(), **_auth_kwargs())
 _svc: Optional[Service] = None
 
 
@@ -48,10 +91,29 @@ def svc() -> Service:
     return _svc
 
 
+def _caller() -> str:
+    """The mikey key name behind this call, for the log.
+
+    Not access control: the store is shared and every caller sees all of it.
+    It is there so an expensive call -- a refresh, or an on-demand vision
+    comparison -- can be attributed afterwards. "-" under stdio, where there is
+    no token and the process owner is the answer.
+    """
+    try:
+        from mcp.server.auth.middleware.auth_context import get_access_token
+        token = get_access_token()
+    except Exception:                        # noqa: BLE001 - no auth context at all
+        return "-"
+    return getattr(token, "client_id", None) or "-" if token else "-"
+
+
 @mcp.tool()
 def assess_run(run: int, subsystem: str = "CRV", refresh: bool = False) -> dict:
     """What's going on with this run? Returns the stored run report, computing it if needed
     (minutes if a vision detector is enabled). refresh=True recomputes."""
+    # Logged because it is the expensive one, and in production the store it
+    # writes is shared: a refresh replaces what other callers are reading.
+    LOG.info("%s: assess_run(run=%s, subsystem=%s, refresh=%s)", _caller(), run, subsystem, refresh)
     return svc().assess_run(run, subsystem, refresh)
 
 
@@ -65,6 +127,10 @@ def get_findings(run: int, subsystem: str = "CRV", method: Optional[str] = None)
 def compare(run: int, item: str, subsystem: str = "CRV", method: str = "ks") -> list:
     """Run one method on one histogram/metric of one run, now, against the run's reference.
     Also the only way to run an on-demand method (list_methods: on_demand true), e.g. vision."""
+    # An on-demand method is a deliberate, sometimes paid call (vision is one LLM
+    # request per histogram), so it gets the same attribution as a refresh.
+    LOG.info("%s: compare(run=%s, item=%s, subsystem=%s, method=%s)",
+             _caller(), run, item, subsystem, method)
     return svc().compare(run, item, subsystem, method)
 
 
@@ -175,10 +241,39 @@ def main(argv=None) -> None:
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8030)
     a = ap.parse_args(argv)
+
+    # Nothing in this package configured logging, so every LOG.info in it -- the
+    # store and cache a Service resolved, the assessor's and references' own
+    # lines -- was being dropped. On stderr, which start-stdio.sh redirects to
+    # the log file and systemd sends to the journal, so stdout stays clean for
+    # MCP messages.
+    logging.basicConfig(
+        level=os.environ.get("DQM_ASSISTANT_LOG_LEVEL", "INFO"),
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
+
+    # Over HTTP the port is reachable by anyone who can route to it, and a call
+    # can cost minutes of CPU, LLM tokens, and a write to the shared store. So
+    # auth is required, not optional -- the same rule memory-mcp and agentlog-mcp
+    # apply, for the same reason. Checked before the Service is built so a
+    # misconfigured unit fails in a second rather than after loading a model.
+    if a.http and not mcp.settings.auth:
+        print(f"FAILED: --http requires mikey bearer-token auth, and {_AUTH_OFF_BECAUSE}.\n"
+              "  Point MIKEY_KEYS_FILE at the keys file of the account serving this MCP\n"
+              "  (see aitools/mcp/mikey). Callers then send 'Authorization: Bearer <token>'.\n"
+              "  Serving without it would leave an unauthenticated endpoint that spends\n"
+              "  minutes of CPU per call and writes the shared store.", file=sys.stderr)
+        sys.exit(1)
+
     _svc = Service(a.config, use_llm=not a.no_llm)
     if a.http:
+        LOG.info("serving streamable-http on %s:%s, auth=mikey (%s)",
+                 a.host, a.port, os.environ.get("MIKEY_KEYS_FILE"))
         mcp.run("streamable-http", host=a.host, port=a.port)
     else:
+        LOG.info("serving stdio, auth=n/a (%s)",
+                 "token present but unused" if mcp.settings.auth else "no bearer token on a pipe")
         mcp.run("stdio")
 
 

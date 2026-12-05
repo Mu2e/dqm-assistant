@@ -29,12 +29,15 @@ git clone git@github.com:sophiemiddleton/dqm-assistant.git && cd dqm-assistant
 | this repo's `assistant/` and `tranad-score/` | editable | the server and the TranAD scorer |
 | `mu2e-dqm[hist,evaluate]` | [sophiemiddleton/DQM](https://github.com/sophiemiddleton/DQM/tree/tranad-evaluator) @ 95f3e39: Mu2e/DQM v2.1.8 + the TranAD evaluator, until it is merged upstream | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
 | `mu2e-histcompare[vision]` | [mu2e-histcompare](https://github.com/sophiemiddleton/mu2e-histcompare) @ 161693f | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
+| `mikey` | [Mu2e/aitools](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), `main` | the bearer-token check the Mu2e MCP servers share; required to serve `--http` (`MIKEY_KEYS_FILE`), unused by stdio |
 | `mu2e_tranad` | [mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ 95b50db | TranAD evaluation (`--tranad`) |
 | `mcp`, `torch` (CPU), ... | PyPI | |
 
-Each git source is a pinned default that can be overridden with an environment variable
-(`DQM_SPEC`, `MU2E_HISTCOMPARE_SPEC`, `MU2E_TRANAD_SPEC`), set to another ref or to a path
-to a local clone. The
+Each git source can be overridden with an environment variable (`DQM_SPEC`,
+`MU2E_HISTCOMPARE_SPEC`, `MIKEY_SPEC`, `MU2E_TRANAD_SPEC`), set to another ref or to a path
+to a local clone. The defaults pin the commits dqm-assistant was tested with, except mikey,
+which tracks `aitools` main as it does for every other MCP that uses it — pinning it here
+alone would leave this server on an old verifier when a fix lands for all of them. The
 TranAD model itself is a copy of ANL's anldq implementation kept inside mu2e_tranad, so
 the private ANL repository is not needed. See the header of `install.sh`.
 

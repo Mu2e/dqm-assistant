@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
+import sys
 
 from dqm_assistant.service import Service
 
@@ -21,6 +24,14 @@ def main(argv=None) -> None:
     p = sub.add_parser("assess"); p.add_argument("run", type=int); p.add_argument("--refresh", action="store_true")
     p = sub.add_parser("replay"); p.add_argument("runs", type=int, nargs="+")
     a = ap.parse_args(argv)
+
+    # Same as the server: without this, the store and cache a Service resolved --
+    # which matters most for a replay, since it rewrites them -- is not reported.
+    logging.basicConfig(
+        level=os.environ.get("DQM_ASSISTANT_LOG_LEVEL", "INFO"),
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+    )
 
     s = Service(a.config, use_llm=not a.no_llm)
     if a.cmd == "assess":
