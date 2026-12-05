@@ -1,4 +1,9 @@
-"""Findings and reports per run, as JSON files. Computed once, served many times."""
+"""Findings and reports per run, as JSON files. Computed once, served many times.
+
+Writes go through dqm_assistant.atomic so that a reader -- another worker
+thread of the HTTP server, or a `replay` in another process -- never reads a
+file that is half written. See that module for why.
+"""
 
 from __future__ import annotations
 
@@ -6,6 +11,7 @@ import json
 from pathlib import Path
 from typing import List, Optional, Tuple
 
+from dqm_assistant import atomic
 from dqm_assistant.findings import Finding
 
 
@@ -20,8 +26,8 @@ class Store:
                       fingerprint: Optional[str] = None) -> None:
         p = self._p("findings", subsystem, run)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps({"fingerprint": fingerprint,
-                                 "findings": [f.to_dict() for f in findings]}, indent=1))
+        atomic.write_text(p, json.dumps({"fingerprint": fingerprint,
+                                         "findings": [f.to_dict() for f in findings]}, indent=1))
 
     def _findings_doc(self, subsystem: str, run: int) -> Optional[dict]:
         p = self._p("findings", subsystem, run)
@@ -41,7 +47,7 @@ class Store:
     def save_report(self, subsystem: str, run: int, report: dict) -> None:
         p = self._p("reports", subsystem, run)
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(json.dumps(report, indent=1))
+        atomic.write_text(p, json.dumps(report, indent=1))
 
     def report(self, subsystem: str, run: int) -> Optional[dict]:
         p = self._p("reports", subsystem, run)

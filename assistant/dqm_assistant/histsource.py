@@ -15,6 +15,8 @@ import pickle
 from pathlib import Path
 from typing import Dict, Iterable, List, Optional, Sequence
 
+from dqm_assistant import atomic
+
 LOG = logging.getLogger("dqm_assistant.histsource")
 
 
@@ -91,7 +93,8 @@ class HistSource:
         hists = self._sum(paths)
         if cache:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(pickle.dumps({"files": [p.name for p in paths], "hists": hists}))
+            atomic.write_bytes(cache, pickle.dumps({"files": [p.name for p in paths],
+                                                    "hists": hists}))
         self._mem[run] = hists
         return hists
 
@@ -136,7 +139,7 @@ class HistSource:
         hists = self._sum(paths)
         if cache:
             cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_bytes(pickle.dumps({"files": list(names), "hists": hists}))
+            atomic.write_bytes(cache, pickle.dumps({"files": list(names), "hists": hists}))
         self._files[key] = hists
         return hists
 
