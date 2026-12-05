@@ -1,5 +1,21 @@
 # dqm-assistant configuration. Copy to config.yaml and adjust paths.
-# Relative paths in store, cache, references and periods are relative to this file.
+#
+# Relative paths in store, cache, references and periods are relative to THIS FILE;
+# absolute paths are used as given. So where the config lives decides where the data
+# lives, and that differs between the two ways of running (see assistant/README.md,
+# "Which store"):
+#
+#   stdio, for testing      config in /exp/mu2e/data/users/$USER/dqm-assistant/, so
+#                           these defaults put store and cache beside it -- private
+#                           to that user, which is what a test instance wants.
+#   HTTP, in production     one service, one config in the service account's own
+#                           area, so one store and cache shared by every caller.
+#                           Give them ABSOLUTE paths on the disk that should hold
+#                           them, and keep them OUT of a release tree:
+#                           install.sh --release copies a new releases/<version>/
+#                           each time and moves `current`, so a store underneath one
+#                           would be orphaned by the next install. (It is also why
+#                           install.sh excludes var/ and config.yaml from the copy.)
 store: ./var/store            # findings + reports per run (JSON)
 cache: ./var/cache            # summed run histograms
 references: golden          # dqm.golden in the DQM database (the DQM MCP's get_golden_file);

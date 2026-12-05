@@ -43,6 +43,36 @@ $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 $PY -m dqm_assistant.server --config $CFG --http --port 8030       # HTTP, next to the other servers
 ```
 
+### Which store: one per service (HTTP) or one per user (stdio)
+
+The store (findings and reports) and the cache (summed histograms) live wherever
+`store:`/`cache:` in the config point, and relative paths there resolve against the config
+file — so **choosing the config path chooses the data**. The two ways of running want
+different answers, and it is worth being deliberate about which is which.
+
+| | stdio — testing | HTTP — production |
+|---|---|---|
+| config | `/exp/mu2e/data/users/$USER/dqm-assistant/config.yaml` (or `$DQM_ASSISTANT_CONFIG`) | one config in the service account's area, passed with `--config` |
+| store, cache | beside that config, private to that user | one pair, absolute paths, on the service machine's disk, shared by every caller |
+| who it serves | the one person who started it | everyone who can reach the port |
+| config choices | that user's own | the service's, for everyone — there is no per-caller override |
+
+**In production the conclusions are collaboration-wide.** Any caller's `assess_run` writes
+the shared store, and `refresh=True` replaces a report someone else may just have read. That
+is usually what you want — a run assessed once, by whoever asked first, and read by everybody
+after — but it is a different thing from the private store a stdio user gets, so the server
+logs the store and cache it resolved at startup (stderr, so the stdio log file or the
+journal) and you can check which one an instance is actually using.
+
+**Do not point a test stdio instance at the production store.** It is not that anything gets
+corrupted — writes are atomic — but two things go wrong. The report fingerprint covers the
+config, the methods and the installed packages, so a client configured even slightly
+differently sees every production report as stale, recomputes it (minutes, and tokens with a
+vision detector), and overwrites it with its own fingerprint; the service then does the same
+back. And the per-run lock and the concurrency bound in `Service` are per process, so a
+second process duplicates work the service is already doing. A test instance with its own
+store — the default — has neither problem.
+
 ### Central install (aitools MCP layout)
 
 Same layout as `aitools/mcp/dqm`: versioned releases, a `current` link, and a registry file
@@ -52,8 +82,14 @@ in the `mcpServers` format that `write_joint_registry.sh` and Cline-style client
 ../install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
 ```
 
-The entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports). Each user
-still needs their own config; relative paths in it resolve against the config file.
+The entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports).
+
+A release holds the code, never the data. `install.sh --release` rsyncs a fresh
+`releases/<version>/` and moves `current`, excluding `var/` and `config.yaml` precisely so
+that nothing a user made gets copied into a release — which also means a config or store
+placed inside a release tree is orphaned by the next install. Put them outside it: for a
+stdio user that is their own `/exp/mu2e/data/users/$USER/dqm-assistant/`, and for the HTTP
+service a fixed area of the service account named by absolute `store:`/`cache:` paths.
 
 ### In hep-genesis (Mu2e aitools harness)
 

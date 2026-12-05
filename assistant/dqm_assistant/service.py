@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,8 @@ from dqm_assistant.llm import maybe_llm
 from dqm_assistant.provenance import fingerprint, provenance
 from dqm_assistant.references import GoldenRegistry, Registry
 from dqm_assistant.store import Store
+
+LOG = logging.getLogger("dqm_assistant.service")
 
 
 @dataclass
@@ -75,6 +78,14 @@ class Service:
                 detectors=routine, on_demand=on_demand, periods=here(s.get("periods")),
                 default_run_type=s.get("default_run_type", "cosmics"))
         self._hists: Dict[str, HistSource] = {}
+
+        # Said out loud because it decides whose data this instance is working on:
+        # a stdio test instance has a store of its own, while the HTTP service's is
+        # shared by every caller. Logging goes to stderr -- the stdio log file or
+        # the journal -- so stdout stays clean for MCP messages.
+        LOG.info("config %s: store %s, cache %s, references %s",
+                 config_path, self.store.root, self.cache_dir or "(none)",
+                 refs_path or "dqm.golden")
 
     @staticmethod
     def _reader():
