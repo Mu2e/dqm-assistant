@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 import yaml
 
@@ -39,6 +40,15 @@ class Service:
         here = lambda p: str(base / Path(p).expanduser()) if p else p   # relative to the config file
         self.store = Store(here(cfg["store"]))
         self.history_runs = cfg.get("history_runs", 10)
+        # Concurrency, which only the HTTP server exercises: the MCP SDK runs tool
+        # functions in worker threads, so several assess_run calls can be in flight
+        # at once. See assess_run.
+        self.max_concurrent_assessments = int(cfg.get("max_concurrent_assessments", 2))
+        self.assess_timeout_seconds = float(cfg.get("assess_timeout_seconds", 900))
+        self._assess_slots = threading.BoundedSemaphore(self.max_concurrent_assessments)
+        self._assess_guard = threading.Lock()                     # guards the two dicts below
+        self._assess_locks: Dict[Tuple[str, int], threading.Lock] = {}
+        self._assess_completions: Dict[Tuple[str, int], int] = {}
         self.cache_dir = here(cfg.get("cache"))
         self.llm = maybe_llm(use_llm and cfg.get("llm", True))
         self.reader = reader if reader is not None else self._reader()
@@ -123,19 +133,86 @@ class Service:
                 self.store.save_findings(subsystem, r, findings, fp)
 
     def assess_run(self, run: int, subsystem: str, refresh: bool = False) -> dict:
-        """The stored report if it is current, else a fresh one (stale reports are never served)."""
+        """The stored report if it is current, else a fresh one (stale reports are never served).
+
+        One assessment of a run at a time, and at most max_concurrent_assessments
+        of them at once. Both matter only under the HTTP server, where the MCP SDK
+        runs tool functions in worker threads: without them, two users asking
+        about the same run both spend the minutes (and, with a vision detector,
+        the tokens) to compute the same answer, and a handful of users at once can
+        have the machine running a dozen assessments.
+
+        Serving a current report needs neither, so the fast path below takes no
+        lock at all -- reads stay concurrent however many assessments are running.
+
+        Not a guard against a second PROCESS: `python -m dqm_assistant replay`
+        alongside the server can still duplicate work. It cannot corrupt
+        anything (see dqm_assistant.atomic), and a replay is a deliberate,
+        coordinated act, so this stops short of a lock file.
+        """
         if not refresh and self.is_current(subsystem, run):
             return self.store.report(subsystem, run)
-        sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
-        self._refresh_history(run, subsystem)
-        ctx = self.context(run, subsystem)
-        history = self.store.previous(subsystem, run, self.history_runs)
-        report, findings = assessor.assess(ctx, sub.detectors, history, self.llm)
-        self.store.save_findings(subsystem, run, findings, fp)
-        d = {**report.to_dict(), "fingerprint": fp,
-             "assessed_with": {k: self.provenance[subsystem][k] for k in ("dqm_assistant", "packages")}}
-        self.store.save_report(subsystem, run, d)
-        return d
+
+        key = (subsystem, run)
+        with self._assess_guard:
+            # One lock per run, kept for the life of the process: a few hundred
+            # bytes each, and only for runs actually assessed here.
+            lock = self._assess_locks.setdefault(key, threading.Lock())
+            completions = self._assess_completions.get(key, 0)
+
+        if not lock.acquire(timeout=self.assess_timeout_seconds):
+            raise RuntimeError(
+                f"an assessment of {subsystem} run {run} has been running for over "
+                f"{self.assess_timeout_seconds:g} s, so this call gave up rather than start a "
+                "second one. Ask again shortly, or raise assess_timeout_seconds if "
+                "assessments here really take that long.")
+        try:
+            # Whoever held the lock may have just computed what this call was
+            # about to. With the same config their report is this call's answer,
+            # and that holds for refresh=True too: a recomputation that finished
+            # while we waited is as fresh as one started now, minutes cheaper.
+            with self._assess_guard:
+                finished_while_waiting = self._assess_completions.get(key, 0) != completions
+            if (finished_while_waiting or not refresh) and self.is_current(subsystem, run):
+                stored = self.store.report(subsystem, run)
+                if stored is not None:
+                    return stored
+            return self._assess_now(run, subsystem, key)
+        finally:
+            lock.release()
+
+    def _assess_now(self, run: int, subsystem: str, key: Tuple[str, int]) -> dict:
+        """Compute, store and return one report. The caller holds the run's lock.
+
+        The semaphore is taken here rather than around the whole of assess_run so
+        that a call which only waits for someone else's result never occupies a
+        slot. _refresh_history runs inside the slot and deliberately does NOT take
+        the per-run locks of the neighbours it recomputes: two assessments of
+        nearby runs would then acquire overlapping sets in opposite orders, which
+        deadlocks. Recomputing a neighbour twice is wasteful but harmless -- the
+        fingerprint is the same, so both write the same content, atomically.
+        """
+        if not self._assess_slots.acquire(timeout=self.assess_timeout_seconds):
+            raise RuntimeError(
+                f"{self.max_concurrent_assessments} assessment(s) are already running and none "
+                f"finished within {self.assess_timeout_seconds:g} s, so this call gave up. "
+                "max_concurrent_assessments bounds how many run at once; raise it only if the "
+                "machine can take it (a vision or torch detector is not cheap).")
+        try:
+            sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
+            self._refresh_history(run, subsystem)
+            ctx = self.context(run, subsystem)
+            history = self.store.previous(subsystem, run, self.history_runs)
+            report, findings = assessor.assess(ctx, sub.detectors, history, self.llm)
+            self.store.save_findings(subsystem, run, findings, fp)
+            d = {**report.to_dict(), "fingerprint": fp,
+                 "assessed_with": {k: self.provenance[subsystem][k] for k in ("dqm_assistant", "packages")}}
+            self.store.save_report(subsystem, run, d)
+            with self._assess_guard:
+                self._assess_completions[key] = self._assess_completions.get(key, 0) + 1
+            return d
+        finally:
+            self._assess_slots.release()
 
     def get_findings(self, run: int, subsystem: str, method: Optional[str] = None) -> List[dict]:
         fs = self.store.findings(subsystem, run) if self.is_current(subsystem, run, "findings") else None

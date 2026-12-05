@@ -6,6 +6,13 @@ references: golden          # dqm.golden in the DQM database (the DQM MCP's get_
                             # or a YAML registry path, e.g. ./references.yaml (tests, no golden yet)
 history_runs: 10              # recent runs used for persistent / reference_artefact
 llm: true                     # LiteLLM gateway; key from LITELLM_API_KEY or ~/.litellm_key
+# Only the HTTP server reaches these: it serves tool calls in worker threads, so
+# assessments can overlap. Two users asking about the same run share one
+# computation either way; these bound how many DIFFERENT runs compute at once,
+# and how long a caller waits for a computation already in progress before
+# giving up with a readable error.
+max_concurrent_assessments: 2
+assess_timeout_seconds: 900
 
 subsystems:
   CRV:
