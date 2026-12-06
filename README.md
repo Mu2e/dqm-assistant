@@ -17,7 +17,7 @@ returns one report.
 Everything comes from git; no local checkout of other code is needed.
 
 ```bash
-git clone git@github.com:sophiemiddleton/dqm-assistant.git && cd dqm-assistant
+git clone https://github.com/Mu2e/dqm-assistant.git && cd dqm-assistant
 ./install.sh --tranad --hydra  # venv in .venv; without them: no torch (KS, vision and alarms only)
 .venv/bin/python -m pytest -q assistant/tests
 ```
@@ -27,10 +27,10 @@ git clone git@github.com:sophiemiddleton/dqm-assistant.git && cd dqm-assistant
 | Package | From | Why |
 |---|---|---|
 | this repo's `assistant/` and `tranad-score/` | editable | the server and the TranAD scorer |
-| `mu2e-dqm[hist,evaluate]` | [sophiemiddleton/DQM](https://github.com/sophiemiddleton/DQM/tree/tranad-evaluator) @ 95f3e39: Mu2e/DQM v2.1.8 + the TranAD evaluator, until it is merged upstream | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
-| `mu2e-histcompare[vision]` | [mu2e-histcompare](https://github.com/sophiemiddleton/mu2e-histcompare) @ 161693f | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
+| `mu2e-dqm[hist,evaluate]` | [Mu2e/DQM](https://github.com/Mu2e/DQM) @ v2.2.0: v2.1.8 plus the TranAD evaluator | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
+| `mu2e-histcompare[vision]` | [Mu2e/mu2e-histcompare](https://github.com/Mu2e/mu2e-histcompare) @ v1.0.0 | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
 | `mikey` | [Mu2e/aitools](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), `main` | the bearer-token check the Mu2e MCP servers share; required to serve `--http` (`MIKEY_KEYS_FILE`), unused by stdio |
-| `mu2e_tranad` | [mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ 95b50db | TranAD evaluation (`--tranad`) |
+| `mu2e_tranad` | [Mu2e/mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ v1.0.0 | TranAD evaluation (`--tranad`) |
 | `mcp`, `torch` (CPU), ... | PyPI | |
 
 Each git source can be overridden with an environment variable (`DQM_SPEC`,

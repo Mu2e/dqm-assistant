@@ -391,7 +391,7 @@ def test_vision_detector_bundled_instructions_and_reviewer(monkeypatch):
 def test_hydra_detector_scores_without_reference(tmp_path):
     pytest.importorskip("mu2e_histcompare")
     torch = pytest.importorskip("torch")
-    from hydra_mu2e.model import PlotCNN
+    from mu2e_histcompare.mu2e_hydra.model import PlotCNN
     from dqm_assistant.detectors import build
 
     torch.save(PlotCNN().state_dict(), tmp_path / "PEr.pt")     # untrained: plumbing only
