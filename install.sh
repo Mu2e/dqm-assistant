@@ -104,9 +104,10 @@ fi
 [[ ${#pos[@]} -le 1 ]] || { echo "one DEST only" >&2; exit 2; }
 dest="${pos[0]:-$here/.venv}"
 
-# Mu2e/DQM v2.1.8 plus the TranAD evaluator (dqm.evaluate.tranad), from the tranad-evaluator
-# branch of sophiemiddleton/DQM until it is merged upstream; then go back to a Mu2e/DQM tag.
-DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/sophiemiddleton/DQM@95f3e39#subdirectory=python}"
+# Mu2e/DQM main: v2.1.8 plus the TranAD evaluator (dqm.evaluate.tranad), which is merged
+# upstream now. Pinned to a commit rather than a tag because the newest tag, v2.1.8,
+# predates the evaluator; move to a tag once one is cut past this.
+DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@69aecf4#subdirectory=python}"
 MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@161693f}"
 MIKEY_SPEC="${MIKEY_SPEC:-mikey @ git+https://github.com/Mu2e/aitools#subdirectory=mcp/mikey}"
 MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@95b50db}"
