@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import logging
 import os
 import sys
@@ -107,7 +108,43 @@ def _caller() -> str:
     return getattr(token, "client_id", None) or "-" if token else "-"
 
 
+def _wrap(fn):
+    """Turn an exception into a ToolError carrying a readable message.
+
+    The SDK reports any non-ToolError exception to the caller as a bare
+    "Error executing tool <name>" and keeps the text to itself. That text is
+    the whole point of the guards underneath -- "method 'vision' not enabled
+    for CRV", "no such subsystem 'CRVV'; this instance has CRV", the list of
+    known metrics a wrong metric name comes back with, and the message
+    assess_run raises when every assessment slot is busy. Each one tells the
+    model what to pass or do instead, and each one was arriving as that single
+    useless sentence. ToolError is the SDK's channel for an anticipated
+    failure and its message does reach the caller; the three plot tools were
+    already using it, and dqm-mcp, memory-mcp and agentlog-mcp all do this.
+
+    ValueError is the bad-argument case and is labelled as such. Anything else
+    is logged here with its traceback, because the caller gets one line and an
+    unanticipated failure in a minutes-long assessment is worth having
+    server-side.
+    """
+
+    @functools.wraps(fn)
+    def inner(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ToolError:
+            raise
+        except ValueError as e:
+            raise ToolError(f"bad_request: {e}") from e
+        except Exception as e:  # noqa: BLE001 -- deliberately broad, see docstring
+            LOG.exception("dqm-assistant tool %s failed", fn.__name__)
+            raise ToolError(f"tool_failed: {type(e).__name__}: {e}") from e
+
+    return inner
+
+
 @mcp.tool()
+@_wrap
 def assess_run(run: int, subsystem: str = "CRV", refresh: bool = False) -> dict:
     """What's going on with this run? Returns the stored run report, computing it if needed
     (minutes if a vision detector is enabled). refresh=True recomputes."""
@@ -118,12 +155,14 @@ def assess_run(run: int, subsystem: str = "CRV", refresh: bool = False) -> dict:
 
 
 @mcp.tool()
+@_wrap
 def get_findings(run: int, subsystem: str = "CRV", method: Optional[str] = None) -> list:
     """The raw per-method findings behind a report (flag, score, reference, locus, evidence)."""
     return svc().get_findings(run, subsystem, method)
 
 
 @mcp.tool()
+@_wrap
 def compare(run: int, item: str, subsystem: str = "CRV", method: str = "ks") -> list:
     """Run one method on one histogram/metric of one run, now, against the run's reference.
     Also the only way to run an on-demand method (list_methods: on_demand true), e.g. vision."""
@@ -135,6 +174,7 @@ def compare(run: int, item: str, subsystem: str = "CRV", method: str = "ks") -> 
 
 
 @mcp.tool()
+@_wrap
 def history(item: str, run_min: int, run_max: int, subsystem: str = "CRV",
             method: Optional[str] = None) -> list:
     """Flag and score of one item over a run range, from stored assessments ("since when?").
@@ -143,6 +183,7 @@ def history(item: str, run_min: int, run_max: int, subsystem: str = "CRV",
 
 
 @mcp.tool()
+@_wrap
 def list_flagged(subsystem: str = "CRV", since_run: int = 0, cls: Optional[str] = None) -> list:
     """Runs whose stored report is not GOOD, optionally only groups of one class (e.g. 'new').
     stale: true means the report predates the current methods; assess_run(run) refreshes it."""
@@ -150,6 +191,7 @@ def list_flagged(subsystem: str = "CRV", since_run: int = 0, cls: Optional[str] 
 
 
 @mcp.tool()
+@_wrap
 def list_methods(subsystem: str = "CRV") -> list:
     """Method cards of the enabled detectors: what each compares and how it is known to fail.
     on_demand true: not part of assess_run; run it with compare(run, item, method=...)."""
@@ -157,6 +199,7 @@ def list_methods(subsystem: str = "CRV") -> list:
 
 
 @mcp.tool()
+@_wrap
 def get_reference(run: int, subsystem: str = "CRV") -> Optional[dict]:
     """The reference this run is judged against, or null if none applies. By default the golden
     file declared in the DQM database (dqm.golden, newest declaration covering the run; origin
@@ -171,16 +214,15 @@ def get_reference(run: int, subsystem: str = "CRV") -> Optional[dict]:
 # The caption says what is drawn, for a model that cannot see images.
 
 def _image(make):
-    """[caption, PNG]. A wrong name or run comes back as a readable error (ToolError), so the
-    model sees e.g. the list of known metrics instead of "Error executing tool"."""
-    try:
-        caption, png = make()
-    except (ValueError, KeyError, RuntimeError) as e:
-        raise ToolError(str(e)) from e
+    """[caption, PNG]. The try/except that used to be here is now _wrap, which every tool
+    carries: a wrong name or run still comes back as a readable error (ToolError), so the model
+    sees e.g. the list of known metrics instead of "Error executing tool"."""
+    caption, png = make()
     return [caption, Image(data=png, format="png")]
 
 
 @mcp.tool()
+@_wrap
 def plot_histogram(run: int, item: str, subsystem: str = "CRV", reference: bool = True,
                    logy: bool = False) -> list:
     """Picture of one DQM histogram of a run (all subruns summed), with the golden reference
@@ -193,6 +235,7 @@ def plot_histogram(run: int, item: str, subsystem: str = "CRV", reference: bool 
 
 
 @mcp.tool()
+@_wrap
 def plot_run(run: int, subsystem: str = "CRV", include_artefacts: bool = False) -> list:
     """One picture of everything that matters in a run's report: each flagged histogram (new,
     persistent or reference_artefact groups; method artefacts only with include_artefacts) as a
@@ -203,6 +246,7 @@ def plot_run(run: int, subsystem: str = "CRV", include_artefacts: bool = False) 
 
 
 @mcp.tool()
+@_wrap
 def plot_metric(metric: str, run_min: int, run_max: int, subsystem: str = "CRV") -> list:
     """Timeline of one DQM metric (dqm.numbers) over a run range, one point per subrun, with the
     limits band if one is declared. `metric` is subgroup/namex as TranAD findings name it, e.g.
@@ -213,12 +257,13 @@ def plot_metric(metric: str, run_min: int, run_max: int, subsystem: str = "CRV")
 
 
 @mcp.tool()
+@_wrap
 def list_histograms(subsystem: str = "CRV", contains: str = "", run: Optional[int] = None) -> list:
     """Histogram paths in the subsystem's DQM files (a run's first file, default the golden
     file), optionally only those containing `contains` (case-insensitive), e.g. "PEsMPV" or
     "sector". Use it to turn a shifter's words into an item for plot_histogram or compare."""
     s = svc()
-    sub = s.subsystems[subsystem]
+    sub = s.sub(subsystem)
     hs = s.hists(sub)
     if run is None:
         ref = s.golden.select(sub.sid, sub.source_version, 999999) if s.golden else None   # the one in force now

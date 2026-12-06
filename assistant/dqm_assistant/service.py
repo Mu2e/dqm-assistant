@@ -106,7 +106,7 @@ class Service:
         return sub.default_run_type
 
     def context(self, run: int, subsystem: str, items: Optional[List[str]] = None) -> RunContext:
-        sub = self.subsystems[subsystem]
+        sub = self.sub(subsystem)
         rt, period = self.run_type(run, sub), period_for(run, sub.periods)
         return RunContext(run=run, subsystem=subsystem, sid=sub.sid, source_version=sub.source_version,
                           items=items or sub.items, hists=self.hists(sub), run_type=rt, period=period,
@@ -117,9 +117,23 @@ class Service:
             return self.golden.select(sub.sid, sub.source_version, run)
         return self.registry.select(sub.source_version, run, run_type, period)
 
+    def sub(self, subsystem: str) -> Subsystem:
+        """The configured subsystem, or a ValueError naming the ones that exist.
+
+        Every tool takes `subsystem` as a free-text string, and the bare dict lookup
+        this replaces raised a KeyError whose entire message was the bad name in
+        quotes. Once an MCP server has flattened that into one line, it tells the
+        caller nothing about what to pass instead."""
+        try:
+            return self.subsystems[subsystem]
+        except KeyError:
+            raise ValueError(f"no such subsystem {subsystem!r}; this instance has "
+                             f"{', '.join(sorted(self.subsystems)) or '(none)'}") from None
+
     def fingerprint(self, subsystem: str) -> str:
         """Of the config, methods, packages and references. With golden references the source's
         declarations are part of it, so a newly committed golden file makes old reports stale."""
+        self.sub(subsystem)                     # a bad name here too, before three KeyErrors
         prov = self.provenance[subsystem]
         if self.golden is not None:
             prov = {**prov, "golden": self.golden.declarations(self._sids[subsystem])}
@@ -137,7 +151,7 @@ class Service:
     def _refresh_history(self, run: int, subsystem: str) -> None:
         """Recompute stale findings of the runs used as history, so that new / persistent is
         judged with the same methods as `run`. Findings do not depend on history."""
-        sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
+        sub, fp = self.sub(subsystem), self.fingerprint(subsystem)
         for r, _ in self.store.previous(subsystem, run, self.history_runs):
             if not self.is_current(subsystem, r, "findings"):
                 findings, _, _ = assessor.gather(sub.detectors, self.context(r, subsystem))
@@ -210,7 +224,7 @@ class Service:
                 "max_concurrent_assessments bounds how many run at once; raise it only if the "
                 "machine can take it (a vision or torch detector is not cheap).")
         try:
-            sub, fp = self.subsystems[subsystem], self.fingerprint(subsystem)
+            sub, fp = self.sub(subsystem), self.fingerprint(subsystem)
             self._refresh_history(run, subsystem)
             ctx = self.context(run, subsystem)
             history = self.store.previous(subsystem, run, self.history_runs)
@@ -233,7 +247,7 @@ class Service:
         return [f.to_dict() for f in fs if method in (None, f.method)]
 
     def compare(self, run: int, item: str, subsystem: str, method: str = "ks") -> List[dict]:
-        sub = self.subsystems[subsystem]
+        sub = self.sub(subsystem)
         ctx = self.context(run, subsystem, items=[item])
         dets = [d for d in sub.detectors + sub.on_demand if d.method_id == method]
         if not dets:
@@ -242,6 +256,7 @@ class Service:
 
     def history(self, item: str, subsystem: str, run_min: int, run_max: int,
                 method: Optional[str] = None) -> List[dict]:
+        self.sub(subsystem)                     # else a typo is an empty list, not an error
         rows = []
         for r in self.store.runs(subsystem):
             if run_min <= r <= run_max:
@@ -253,6 +268,7 @@ class Service:
         return rows
 
     def list_flagged(self, subsystem: str, since_run: int = 0, cls: Optional[str] = None) -> List[dict]:
+        self.sub(subsystem)                     # else a typo is an empty list, not an error
         out = []
         for r in self.store.runs(subsystem, "reports"):
             rep = self.store.report(subsystem, r)
@@ -266,7 +282,7 @@ class Service:
         return out
 
     def list_methods(self, subsystem: str) -> List[dict]:
-        sub = self.subsystems[subsystem]
+        sub = self.sub(subsystem)
         return ([{**d.card.to_dict(), "on_demand": False} for d in sub.detectors]
                 + [{**d.card.to_dict(), "on_demand": True} for d in sub.on_demand])
 
