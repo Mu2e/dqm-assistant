@@ -7,12 +7,14 @@ name = "dqm-assistant"
 version = "0.1.1"
 description = "Mu2e DQM run assessor (method-agnostic) behind MCP"
 requires-python = ">=3.10"
-# mu2e-dqm (github.com/Mu2e/DQM, subdirectory python) and mu2e-histcompare are not on PyPI:
-# ../install.sh installs them from git in the same resolve, so only the names are given here.
+# mu2e-dqm (github.com/Mu2e/DQM, subdirectory python), mu2e-histcompare and mikey
+# (github.com/Mu2e/aitools, subdirectory mcp/mikey) are not on PyPI: ../install.sh installs
+# them from git in the same resolve, so only the names are given here.
 dependencies = [
     "mcp>=2.0.0",
     "mu2e-dqm[hist,evaluate]",   # hist: dqm.hist (KS, uproot); evaluate: dqm.evaluate
     "mu2e-histcompare",          # the histogram methods: ks, vision, hydra
+    "mikey",                     # bearer-token auth, required to serve --http
     "pyyaml",
     "numpy",
     "uproot",

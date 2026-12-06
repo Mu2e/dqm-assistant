@@ -1,0 +1,52 @@
+# Reference template only. `scripts/dqm-assistant-install-unit.sh` renders a
+# fully resolved copy of this -- real release path, config, port and keys file --
+# into the release's own share/dqm-assistant.service and registers it with
+# `systemctl --user link`. Prefer that over hand-editing this file: it also
+# checks that the config, store and cache are not inside the release tree, and
+# that the mikey keys file exists.
+#
+# Manual alternative:
+#   mkdir -p ~/.config/systemd/user
+#   cp dqm-assistant.service.example ~/.config/systemd/user/dqm-assistant.service
+#   # then replace every __PLACEHOLDER__
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now dqm-assistant
+#
+# Requires linger for the account, so the service survives logout:
+#   loginctl enable-linger
+
+[Unit]
+Description=dqm-assistant (Mu2e DQM run assessor MCP, HTTP)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# REQUIRED: the server refuses to serve HTTP without bearer-token auth, since
+# the port is reachable by anyone who can route to it and one call can cost
+# minutes of CPU, LLM tokens and a write to the shared store. The path is not
+# itself a secret -- the keys file's own permissions are the protection.
+Environment=MIKEY_KEYS_FILE=__MIKEY_KEYS_FILE__
+#
+# A Mu2e login shell puts cvmfs site-packages on PYTHONPATH, where an older
+# typing_extensions shadows the venv's and breaks pydantic_core -- and so mcp,
+# and so this server. systemd starts with a minimal environment, but an
+# EnvironmentFile or a user manager started from a set-up shell can reintroduce
+# it; this makes the server immune either way.
+UnsetEnvironment=PYTHONPATH
+#
+# Optional, for anything that should not be in the unit: an LLM gateway key, or
+# DQM_QE_* overrides. Plain KEY=VALUE lines -- `export KEY=VALUE` will NOT work.
+# For the LLM key, the service account's ~/.litellm_key is read without this.
+# EnvironmentFile=__ENV_FILE__
+#
+# --config is the SERVICE's config, which decides the store and cache this
+# instance owns. Keep it, and them, outside the release tree: a new release is a
+# fresh copy with `current` moved onto it.
+ExecStart=__DEPLOY_ROOT__/current/venv/bin/python -m dqm_assistant.server \
+    --config __CONFIG__ --http --host=0.0.0.0 --port=8011
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

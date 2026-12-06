@@ -124,7 +124,7 @@ def _hist2d_png(svc, ctx, run: int, item: str, subsystem: str, reference: bool) 
     h = ctx.hist(item)
     ref = ctx.reference if reference else None
     r = ctx.reference_hist(item) if ref is not None else None
-    mean = svc.hists(svc.subsystems[subsystem]).is_mean(item)
+    mean = svc.hists(svc.sub(subsystem)).is_mean(item)
     n, nref = _entries(h), _entries(r)
     panels = [(h.values(), f"run {run}")]
     lines = [f"{item}, run {run}: 2D histogram, {'averaged' if mean else 'summed'} over subruns."]
@@ -165,7 +165,7 @@ def run_png(svc, run: int, subsystem: str = "CRV", items: Optional[Sequence[str]
     from dqm.plot import to_matplotlib_grid
 
     rep = svc.assess_run(run, subsystem)
-    hist_items = set(svc.hists(svc.subsystems[subsystem]).list_items(run))
+    hist_items = set(svc.hists(svc.sub(subsystem)).list_items(run))
     if items is None:
         keep = {"new", "persistent", "reference_artefact"} | ({"method_artefact"} if include_artefacts else set())
         items = []
@@ -199,7 +199,7 @@ def metric_png(svc, metric: str, run_min: int, run_max: int,
     band in force at run_max if one is declared, and the assessed runs' verdicts marked."""
     from dqm.plot import PlotSpec, to_png_bytes
 
-    sub = svc.subsystems[subsystem]
+    sub = svc.sub(subsystem)
     if not svc.reader:
         raise RuntimeError("no DQM database reader")
     vals = svc.reader.values_for_source(sub.sid)

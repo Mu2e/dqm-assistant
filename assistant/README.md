@@ -40,8 +40,75 @@ CFG=/exp/mu2e/data/users/$USER/dqm-assistant/config.yaml
 $PY -m pytest -q tests                                             # offline: fake detectors
 $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 ./start-stdio.sh                                                   # stdio, for hep-genesis
-$PY -m dqm_assistant.server --config $CFG --http --port 8030       # HTTP, next to the other servers
+MIKEY_KEYS_FILE=/path/to/keys \
+  $PY -m dqm_assistant.server --config $CFG --http --port 8030     # HTTP, next to the other servers
 ```
+
+### Auth: mikey, required for HTTP
+
+Over HTTP the port is reachable by anyone who can route to it, and one call can cost minutes
+of CPU, LLM tokens, and a write to the shared store — so a bearer token is required, the same
+rule `memory-mcp` and `agentlog-mcp` apply. Auth comes from
+[mikey](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), which every Mu2e MCP shares,
+and is switched on by pointing `MIKEY_KEYS_FILE` at the keys file of the account serving the
+MCP:
+
+```bash
+mikey --keys-file /path/to/keys generate <username> --note "dqm-assistant"   # once per caller
+MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http --port 8030
+```
+
+`--http` without it does not start:
+
+```
+FAILED: --http requires mikey bearer-token auth, and MIKEY_KEYS_FILE is not set.
+```
+
+Callers then send `Authorization: Bearer <token>`; without one, or with a token that is not in
+the keys file, the endpoint answers 401. A client registers it the usual way:
+
+```bash
+claude mcp add --transport http --scope user dqm-assistant http://<host>:8030/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+**stdio needs no token** and ignores the variable: there is no Authorization header on a pipe,
+and the trust boundary is who may run the process. That keeps the test path as simple as it
+was.
+
+The key name is written to the log for `assess_run` and `compare` — the two calls that spend
+real time or money — so an expensive recomputation can be attributed afterwards. It is not
+access control: the store is shared, and every caller sees all of it.
+
+### Which store: one per service (HTTP) or one per user (stdio)
+
+The store (findings and reports) and the cache (summed histograms) live wherever
+`store:`/`cache:` in the config point, and relative paths there resolve against the config
+file — so **choosing the config path chooses the data**. The two ways of running want
+different answers, and it is worth being deliberate about which is which.
+
+| | stdio — testing | HTTP — production |
+|---|---|---|
+| config | `/exp/mu2e/data/users/$USER/dqm-assistant/config.yaml` (or `$DQM_ASSISTANT_CONFIG`) | one config in the service account's area, passed with `--config` |
+| store, cache | beside that config, private to that user | one pair, absolute paths, on the service machine's disk, shared by every caller |
+| who it serves | the one person who started it | everyone who can reach the port |
+| config choices | that user's own | the service's, for everyone — there is no per-caller override |
+
+**In production the conclusions are collaboration-wide.** Any caller's `assess_run` writes
+the shared store, and `refresh=True` replaces a report someone else may just have read. That
+is usually what you want — a run assessed once, by whoever asked first, and read by everybody
+after — but it is a different thing from the private store a stdio user gets, so the server
+logs the store and cache it resolved at startup (stderr, so the stdio log file or the
+journal) and you can check which one an instance is actually using.
+
+**Do not point a test stdio instance at the production store.** It is not that anything gets
+corrupted — writes are atomic — but two things go wrong. The report fingerprint covers the
+config, the methods and the installed packages, so a client configured even slightly
+differently sees every production report as stale, recomputes it (minutes, and tokens with a
+vision detector), and overwrites it with its own fingerprint; the service then does the same
+back. And the per-run lock and the concurrency bound in `Service` are per process, so a
+second process duplicates work the service is already doing. A test instance with its own
+store — the default — has neither problem.
 
 ### Central install (aitools MCP layout)
 
@@ -52,8 +119,52 @@ in the `mcpServers` format that `write_joint_registry.sh` and Cline-style client
 ../install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
 ```
 
-The entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports). Each user
-still needs their own config; relative paths in it resolve against the config file.
+The stdio entry point is `current/scripts/start_mcp.sh` (`--check` tests the imports).
+
+#### As an HTTP service (port 8011)
+
+One service, one config, one store — the production shape, registered in
+[`aitools/mcp/registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json)
+as `dqm-assistant` on **8011**, next to `dqm` (8001) … `agentlog` (8010):
+
+```bash
+mikey --keys-file <keys> generate <username> --note dqm-assistant      # per caller
+<deploy-root>/current/scripts/dqm-assistant-install-unit.sh \
+    --config /abs/path/to/the/service/config.yaml \
+    --mikey-keys-file <keys> --port 8011
+systemctl --user status dqm-assistant
+```
+
+The script renders a `systemd --user` unit into the release's own
+`share/dqm-assistant.service` and `systemctl --user link`s it, so the unit content lives with
+the code it starts and `~/.config` holds only a pointer — the same arrangement as
+`aitools/mcp/{dqm,memory,agentlog}`. It is safe to re-run after a redeploy or a changed flag;
+that picks up the new `ExecStart` but does not restart a running process.
+
+It refuses rather than render a unit that cannot work, which covers the two mistakes that are
+easy to make here: a missing mikey keys file (an empty one would 401 every request), and a
+config, store or cache **inside the release tree** (a new release is a fresh copy with
+`current` moved onto it, so the data would quietly stop being the data served). `--config` is
+required and has no default: it is what decides which store this instance owns.
+
+The unit also carries `UnsetEnvironment=PYTHONPATH`. A Mu2e login shell puts cvmfs
+site-packages on `PYTHONPATH`, where an older `typing_extensions` shadows the venv's and
+breaks `pydantic_core` — and so `mcp`, and so this server. systemd normally starts clean, but
+an `EnvironmentFile` or a user manager started from a set-up shell can reintroduce it.
+`aitools` solves the same problem in `sim-epochs/scripts/start_mcp.sh` with
+`MCP_PYTHONPATH_MODE=isolated`.
+
+Secrets stay out of the unit: `--env-file` takes anything that should not be in it, and the
+LLM gateway key is read from the service account's `~/.litellm_key` without any of this.
+`--no-llm` renders a server that cannot spend tokens whatever the config says.
+`loginctl enable-linger` is needed once, so the service survives logout.
+
+A release holds the code, never the data. `install.sh --release` rsyncs a fresh
+`releases/<version>/` and moves `current`, excluding `var/` and `config.yaml` precisely so
+that nothing a user made gets copied into a release — which also means a config or store
+placed inside a release tree is orphaned by the next install. Put them outside it: for a
+stdio user that is their own `/exp/mu2e/data/users/$USER/dqm-assistant/`, and for the HTTP
+service a fixed area of the service account named by absolute `store:`/`cache:` paths.
 
 ### In hep-genesis (Mu2e aitools harness)
 

@@ -24,10 +24,14 @@
 #   DQM_SPEC           DJ's Mu2e/DQM python package (dqm.reader, dqm.hist, dqm.evaluate)
 #   MU2E_HISTCOMPARE_SPEC  the histogram methods ks, vision, hydra (with the mu2e-vision and
 #                      mu2e-hydra code and the vision plot instructions bundled)
+#   MIKEY_SPEC         mikey, the bearer-token verifier the Mu2e MCP servers share; the
+#                      server requires it to serve --http (MIKEY_KEYS_FILE)
 #   MU2E_TRANAD_SPEC   mu2e_tranad (TranAD training/evaluation; carries its own copy
 #                      of the ANL TranAD model, so anldq is not needed)          --tranad
 #
-# The defaults pin the commits dqm-assistant was tested with.
+# The defaults pin the commits dqm-assistant was tested with, except mikey, which tracks
+# aitools main as it does for every other MCP that uses it -- pinning it here alone would
+# leave this server on an old verifier when a fix lands for all of them.
 #
 # Needs: git with read access to the repositories, and network access (PyPI, GitHub).
 # Writes only DEST, plus uv's cache in $UV_CACHE_DIR (default /tmp/$USER/uv-cache).
@@ -83,9 +87,17 @@ JSON
   fi
   echo
   echo "Done: $target/current -> $rel"
+  echo
+  echo "stdio (one process per user, each with their own config and store):"
   echo "  registry:    $target/registry/mcp-servers.json"
   echo "  hep-genesis: {\"name\": \"dqm-assistant\", \"transport\": \"stdio\", \"command\": \"$target/current/scripts/start_mcp.sh\"}"
-  echo "  each user still needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
+  echo "  each user needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
+  echo
+  echo "HTTP (one service, one config, one store shared by every caller -- port 8011):"
+  echo "  $target/current/scripts/dqm-assistant-install-unit.sh \\"
+  echo "      --config <the service's config, OUTSIDE this tree> \\"
+  echo "      --mikey-keys-file <keys file> --port 8011"
+  echo "  mikey auth is required to serve HTTP; the script checks both before writing a unit."
   exit 0
 fi
 
@@ -96,6 +108,7 @@ dest="${pos[0]:-$here/.venv}"
 # branch of sophiemiddleton/DQM until it is merged upstream; then go back to a Mu2e/DQM tag.
 DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/sophiemiddleton/DQM@95f3e39#subdirectory=python}"
 MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@161693f}"
+MIKEY_SPEC="${MIKEY_SPEC:-mikey @ git+https://github.com/Mu2e/aitools#subdirectory=mcp/mikey}"
 MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@95b50db}"
 # Beyond torch and mu2e_tranad's own requirements
 TRANAD_DEPS=(pyyaml)
@@ -120,8 +133,9 @@ echo "[1/4] venv $dest (Python $python)"
 "$uv" venv -q --allow-existing --python "$python" "$dest"
 py="$dest/bin/python"
 
-echo "[2/4] dqm-assistant + mu2e-dqm ($DQM_SPEC) + mu2e-histcompare ($MU2E_HISTCOMPARE_SPEC)"
-"$uv" pip install -q --python "$py" "$DQM_SPEC" "$MU2E_HISTCOMPARE_SPEC" -e "$here/assistant[llm,test]"
+echo "[2/4] dqm-assistant + mu2e-dqm ($DQM_SPEC) + mu2e-histcompare ($MU2E_HISTCOMPARE_SPEC) + mikey"
+"$uv" pip install -q --python "$py" "$DQM_SPEC" "$MU2E_HISTCOMPARE_SPEC" "$MIKEY_SPEC" \
+  -e "$here/assistant[llm,test]"
 
 if (( tranad )); then
   echo "[3/4] TranAD: tranad-score, mu2e_tranad ($MU2E_TRANAD_SPEC), torch (CPU)"
@@ -142,7 +156,7 @@ else
   echo "[4/4] hydra skipped (--hydra to add it)"
 fi
 
-"$py" -c "import dqm_assistant.server, dqm.reader, dqm.hist.compare, dqm.evaluate.points, mu2e_histcompare.ks, mu2e_histcompare.vision" || { echo "ERROR: dqm-assistant does not import" >&2; exit 1; }
+"$py" -c "import dqm_assistant.server, dqm.reader, dqm.hist.compare, dqm.evaluate.points, mu2e_histcompare.ks, mu2e_histcompare.vision, mikey" || { echo "ERROR: dqm-assistant does not import" >&2; exit 1; }
 echo
 echo "Done: $dest"
 echo "  tests:  $py -m pytest -q $here/assistant/tests"
