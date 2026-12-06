@@ -41,6 +41,13 @@ alone would leave this server on an old verifier when a fix lands for all of the
 TranAD model itself is a copy of ANL's anldq implementation kept inside mu2e_tranad, so
 the private ANL repository is not needed. See the header of `install.sh`.
 
+**Versions.** Every package above takes its version from the repository's nearest git tag
+(`setuptools_scm`), so what `pip list` reports is the release that was installed and
+releasing is `git tag`. An install off a branch instead of a tag says so: `1.0.1.dev6+g<sha>`
+is six commits past v1.0.0. `get_server_info` reports this repository's version, and the
+assistant's share of it is part of the provenance fingerprint -- a new release makes stored
+assessments stale and `assess_run` recomputes them.
+
 Also needed:
 - **A harness**: hep-genesis from [Mu2e/aitools](https://github.com/Mu2e/aitools)
   (`harness/hep-genesis`). Using it from a browser: [WEB_UI.md](WEB_UI.md). The command
