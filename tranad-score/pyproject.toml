@@ -1,10 +1,19 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=68", "setuptools_scm>=8"]
 build-backend = "setuptools.build_meta"
+
+# Version comes from the nearest git tag, as for assistant/ and for Mu2e/DQM and
+# the aitools MCP packages: the two packages in this repository are released
+# together, so they share its tags. `root` points at the repository root, one
+# level up from this file. fallback_version covers a build from a source tarball
+# with no git history, where setuptools_scm would otherwise fail the build.
+[tool.setuptools_scm]
+root = ".."
+fallback_version = "0.0.0+unknown"
 
 [project]
 name = "tranad-score"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Score one run's DQM points with a trained mu2e_tranad (TranAD) model; emits dqm-method-scores/1"
 requires-python = ">=3.10"
 # mu2e_tranad (TranAD pipeline, including the TranAD model) and mu2e-dqm come from git:

@@ -284,8 +284,9 @@ _TRANSPORT: Optional[str] = None            # set by main(); None when imported,
 
 def _server_version() -> str:
     """The installed distribution's version, which is what an operator can match against a
-    release directory. dqm_assistant.__version__ is a separate number on purpose: it is part
-    of the fingerprint, so bumping it invalidates every stored report."""
+    release directory. setuptools_scm derives it from the repository's git tags, and
+    dqm_assistant.__version__ now reads the same number -- it is part of the provenance
+    fingerprint, so a release invalidates every stored report."""
     try:
         import importlib.metadata
         return importlib.metadata.version("dqm-assistant")
@@ -321,7 +322,9 @@ def get_server_info() -> dict:
         "limits": {"max_concurrent_assessments": s.max_concurrent_assessments,
                    "assess_timeout_seconds": s.assess_timeout_seconds,
                    "history_runs": s.history_runs},
-        # Part of the fingerprint: an upgrade here makes stored reports stale.
+        # Part of the fingerprint: an upgrade here makes stored reports stale. Since the
+        # version became the git tag this is the same string as `version` above; it is
+        # kept as the field that says which number the fingerprint is built from.
         "assistant_version": assistant_version,
         "packages": {n: v for n in PACKAGES if (v := _package(n))},
         "subsystems": {

@@ -4,8 +4,9 @@ by Service.fingerprint).
 
 Reports and findings are stored with a fingerprint of this. When it changes (a new method, a
 retrained model, an upgraded package, an edited references file), the stored results are
-stale: assess_run recomputes them instead of serving them. To invalidate everything after a
-change to the assistant's own logic, bump dqm_assistant.__version__.
+stale: assess_run recomputes them instead of serving them. The assistant's own logic is
+covered by dqm_assistant.__version__, which setuptools_scm derives from the repository's
+git tags -- so a release invalidates everything, and nothing has to be remembered by hand.
 """
 
 from __future__ import annotations
