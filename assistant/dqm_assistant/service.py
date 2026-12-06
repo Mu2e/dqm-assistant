@@ -40,6 +40,11 @@ class Service:
     def __init__(self, config_path: str, use_llm: bool = True, reader=None):
         cfg = yaml.safe_load(open(config_path))
         base = Path(config_path).resolve().parent
+        # Kept so get_server_info can say which config, and so which store, this
+        # process is actually running on -- the thing a caller of the shared HTTP
+        # service cannot otherwise find out. Resolved, because a relative path is
+        # read against a working directory the caller never sees.
+        self.config_path = str(Path(config_path).resolve())
         here = lambda p: str(base / Path(p).expanduser()) if p else p   # relative to the config file
         self.store = Store(here(cfg["store"]))
         self.history_runs = cfg.get("history_runs", 10)
@@ -63,6 +68,7 @@ class Service:
         else:
             self.golden, refs_path = None, here(refs)
             self.registry = Registry.load(refs_path)
+        self.references_path = refs_path            # None when references are dqm.golden
         self.provenance = {name: provenance(s, refs_path, self.llm is not None)
                            for name, s in cfg["subsystems"].items()}
         self._sids = {name: s["sid"] for name, s in cfg["subsystems"].items()}

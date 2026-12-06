@@ -277,8 +277,64 @@ def list_histograms(subsystem: str = "CRV", contains: str = "", run: Optional[in
     return [n for n in names if c in n.lower()]
 
 
+# ---------------------------------------------------------------- about this instance
+
+_TRANSPORT: Optional[str] = None            # set by main(); None when imported, as in the tests
+
+
+def _server_version() -> str:
+    """The installed distribution's version, which is what an operator can match against a
+    release directory. dqm_assistant.__version__ is a separate number on purpose: it is part
+    of the fingerprint, so bumping it invalidates every stored report."""
+    try:
+        import importlib.metadata
+        return importlib.metadata.version("dqm-assistant")
+    except Exception:                        # noqa: BLE001 - a raw checkout, never installed
+        return "unknown (not installed as a package)"
+
+
+@mcp.tool()
+@_wrap
+def get_server_info() -> dict:
+    """Which dqm-assistant this is and what it is working on: version, transport, auth, and the
+    config, store, references and subsystems of this process. Under HTTP one service owns one
+    store that every caller shares, so `store` is the answer to "whose assessments am I
+    reading, and where would a refresh land"."""
+    from dqm_assistant import __version__ as assistant_version
+    from dqm_assistant.provenance import PACKAGES, _package
+    s = svc()
+    return {
+        "name": "dqm-assistant",
+        "version": _server_version(),
+        # Not read-only: assess_run computes and stores. It suggests a verdict and
+        # never sets a good-run flag -- the distinction the instructions open with.
+        "read_only": False,
+        "transport": _TRANSPORT or "unknown (not started through main)",
+        "auth": "mikey" if mcp.settings.auth else f"disabled ({_AUTH_OFF_BECAUSE})",
+        "config": s.config_path,
+        "store": str(s.store.root),
+        "cache": s.cache_dir or "(none: files are read from dataset_dir every time)",
+        "references": s.references_path or "dqm.golden (the DQM database)",
+        "llm": s.llm is not None,
+        "dqm_reader": s.reader is not None,
+        # The numbers behind "this took minutes" and "this gave up waiting": see assess_run.
+        "limits": {"max_concurrent_assessments": s.max_concurrent_assessments,
+                   "assess_timeout_seconds": s.assess_timeout_seconds,
+                   "history_runs": s.history_runs},
+        # Part of the fingerprint: an upgrade here makes stored reports stale.
+        "assistant_version": assistant_version,
+        "packages": {n: v for n in PACKAGES if (v := _package(n))},
+        "subsystems": {
+            name: {"sid": sub.sid, "source_version": sub.source_version,
+                   "items": len(sub.items),
+                   "methods": [d.method_id for d in sub.detectors],
+                   "on_demand": [d.method_id for d in sub.on_demand]}
+            for name, sub in s.subsystems.items()},
+    }
+
+
 def main(argv=None) -> None:
-    global _svc
+    global _svc, _TRANSPORT
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--no-llm", action="store_true")
@@ -312,6 +368,7 @@ def main(argv=None) -> None:
         sys.exit(1)
 
     _svc = Service(a.config, use_llm=not a.no_llm)
+    _TRANSPORT = "streamable-http" if a.http else "stdio"
     if a.http:
         LOG.info("serving streamable-http on %s:%s, auth=mikey (%s)",
                  a.host, a.port, os.environ.get("MIKEY_KEYS_FILE"))

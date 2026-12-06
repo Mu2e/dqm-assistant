@@ -156,6 +156,19 @@ def test_service_and_mcp_tools_end_to_end(tmp_path):
     assert {"assess_run", "get_findings", "compare", "history", "list_flagged",
             "list_methods", "get_reference"} <= names
 
+    # get_server_info answers "which instance is this, and whose store am I reading",
+    # which under HTTP a caller has no other way to find out. The paths are the point,
+    # so they are what is checked -- and references is the YAML file here, not golden.
+    info = server.get_server_info()
+    assert info["name"] == "dqm-assistant" and info["read_only"] is False
+    assert info["config"] == str(cfg) and info["store"] == f"{tmp_path}/store"
+    assert info["references"] == str(tmp_path / "refs.yaml")
+    # auth and transport are process-wide (set by main), so only their presence is asserted
+    # here; test_auth.py is where main actually runs.
+    assert set(info) >= {"version", "transport", "auth", "cache", "llm", "limits", "packages"}
+    assert info["subsystems"]["CRV"] == {"sid": 118, "source_version": "006-001",
+                                         "items": 1, "methods": ["ks"], "on_demand": []}
+
 
 def test_nothing_checked_is_never_good():
     class Boom(Fake):

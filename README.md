@@ -123,6 +123,11 @@ assistant is method-agnostic.
 | `list_flagged(since_run=, cls=)` | Runs flagged so far, optionally by class. |
 | `list_methods()` | The detectors configured for a subsystem. |
 | `get_reference(run)` | The reference run used for a given run. |
+| `plot_histogram(run, item)` | Picture of one histogram with the reference overlaid. |
+| `plot_run(run)` | One picture of everything flagged in a run's report. |
+| `plot_metric(metric, run_min, run_max)` | Timeline of one DQM metric over a run range. |
+| `list_histograms(contains=)` | Histogram paths, to turn a shifter's words into an `item`. |
+| `get_server_info()` | Which instance this is: version, transport, auth, and the config, store and references it runs on. |
 
 ## Why it is split this way
 
