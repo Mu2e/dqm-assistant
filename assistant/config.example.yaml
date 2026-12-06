@@ -64,7 +64,7 @@ subsystems:
       - {type: dqm_alarms, algo: limits, card: limits}
       # Histogram methods from mu2e-histcompare, on the same items as ks, so they can confirm or
       # overrule it. hydra: per-histogram CNN, no reference (install.sh --hydra); models from
-      # mu2e-hydra (python -m hydra_mu2e.realdata run ...), items without a model are UNSURE.
+      # python -m mu2e_histcompare.mu2e_hydra.realdata run ..., items without a model are UNSURE.
       # - {type: hydra, models: /abs/models/hydra-006-001-C, threshold: 0.5}
       # vision: one LLM call per histogram (LITELLM_API_KEY); instructions are a name bundled
       # with mu2e-histcompare (crv_real_draft) or a path to a YAML. on_demand: not run by

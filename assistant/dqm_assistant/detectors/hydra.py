@@ -1,7 +1,8 @@
 """Hydra-style CNN on each histogram's image, no reference: mu2e_histcompare.hydra.
 
-One small classifier per histogram, trained beforehand by mu2e-hydra
-(`python -m hydra_mu2e.realdata run ...`, which saves <out>/models/<histogram>.pt);
+One small classifier per histogram, trained beforehand
+(`python -m mu2e_histcompare.mu2e_hydra.realdata run ...`, which saves
+<out>/models/<histogram>.pt);
 `models` is that directory. The score is P(BAD), BAD above `threshold`. A histogram
 without a model is UNSURE, not GOOD. Needs torch (install.sh --hydra).
 
