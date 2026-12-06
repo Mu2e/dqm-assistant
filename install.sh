@@ -108,7 +108,11 @@ dest="${pos[0]:-$here/.venv}"
 # upstream now. Pinned to a commit rather than a tag because the newest tag, v2.1.8,
 # predates the evaluator; move to a tag once one is cut past this.
 DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@69aecf4#subdirectory=python}"
-MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/sophiemiddleton/mu2e-histcompare@161693f}"
+# TEMPORARY: rlcee, not Mu2e. 58e07b7 vendors mu2e-histcompare's two submodules into the
+# repository; without it, installing this package also clones two personal repositories,
+# because its pyproject built them into the wheel unconditionally. That is
+# Mu2e/mu2e-histcompare PR #1 -- change this to Mu2e@<merge sha> as soon as it merges.
+MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/rlcee/mu2e-histcompare@58e07b7}"
 MIKEY_SPEC="${MIKEY_SPEC:-mikey @ git+https://github.com/Mu2e/aitools#subdirectory=mcp/mikey}"
 MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@95b50db}"
 # Beyond torch and mu2e_tranad's own requirements
