@@ -98,6 +98,10 @@ JSON
   echo "      --config <the service's config, OUTSIDE this tree> \\"
   echo "      --mikey-keys-file <keys file> --port 8011"
   echo "  mikey auth is required to serve HTTP; the script checks both before writing a unit."
+  echo "  then, to check it came up (handshake, tools, and that no token gets a 401):"
+  echo "  $rel/venv/bin/python $target/current/scripts/smoke_test_http.py \\"
+  echo "      http://127.0.0.1:8011 --token <token>"
+  echo "  loginctl enable-linger, once per account, keeps it running after logout."
   exit 0
 fi
 

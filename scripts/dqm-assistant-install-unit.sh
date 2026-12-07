@@ -128,18 +128,36 @@ print(here(cfg.get("store")), here(cfg.get("cache")))
 PY
 )
 
+# Compare RESOLVED paths. $root comes from `pwd -P`, so it is always the real
+# releases/<version>/ even when this script was invoked through `current`, while a path out of
+# the config is whatever the config spelled. Written as <deploy-root>/current/var/store -- the
+# most natural way to get this wrong, and the worst, since `current` moves with every release --
+# it names a location inside a release tree without looking like one, and an unresolved
+# comparison misses it.
+releases_dir=""
+if [[ "$(basename "$(dirname "$root")")" == "releases" ]]; then
+  # A --release layout: anything under releases/ is inside SOME release tree, not just this
+  # one. Only trusted when the parent really is releases/, so that running this from a plain
+  # clone cannot condemn the clone's whole parent directory.
+  releases_dir="$(dirname "$root")"
+fi
+
 for p in "$config:config" "$store:store" "$cache:cache"; do
   path="${p%:*}" what="${p##*:}"
   [[ "$path" == "-" ]] && continue
-  case "$path/" in
-    "$root"/*)
-      echo "ERROR: the $what is inside this release tree:" >&2
-      echo "  $path" >&2
-      echo "  A new release is a fresh copy with \`current\` moved onto it, so this would be" >&2
-      echo "  orphaned by the next install -- still on disk, no longer the data served." >&2
-      echo "  Put it in a fixed area of this account instead." >&2
-      exit 2 ;;
-  esac
+  real="$(readlink -m "$path")"
+  inside=0
+  case "$real/" in "$root"/*) inside=1 ;; esac
+  [[ -n "$releases_dir" ]] && case "$real/" in "$releases_dir"/*) inside=1 ;; esac
+  if (( inside )); then
+    echo "ERROR: the $what is inside a release tree:" >&2
+    echo "  $path" >&2
+    [[ "$real" != "$path" ]] && echo "  which is $real" >&2
+    echo "  A new release is a fresh copy with \`current\` moved onto it, so this would be" >&2
+    echo "  orphaned by the next install -- still on disk, no longer the data served." >&2
+    echo "  Put it in a fixed area of this account instead." >&2
+    exit 2
+  fi
 done
 
 share_dir="$root/share"
