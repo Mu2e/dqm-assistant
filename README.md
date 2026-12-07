@@ -11,111 +11,167 @@ returns one report.
 | [`assistant/`](assistant/README.md) | The **MCP server** (`dqm_assistant` package) that exposes the DQM assessment tools. It is the interpretation layer. |
 | [`tranad-score/`](tranad-score/README.md) | A standalone "score this run" service for the TranAD anomaly model. The assistant uses it as a detector. |
 | [`method-scores/`](method-scores/SCHEMA.md) | The output contract (`dqm-method-scores/1`) for any method that runs outside the assistant. |
-| `scripts/` | Deployment: the stdio entry point, the script that renders and installs the systemd unit, and the HTTP smoke test. See [Deploy as a service](#deploy-as-a-service). |
+| `scripts/` | The stdio entry point, the script that renders and installs the systemd unit, and the HTTP smoke test. They ship inside the venv, so a release runs them from `current/venv/bin/`. |
 | `systemd/` | `dqm-assistant.service.example`, the unit as a reference template. |
 
-## Install
+## Install the HTTP service (production)
 
-Everything comes from git; no local checkout of other code is needed.
+One service, one config, one store that every caller shares, under `systemd --user`. A release
+is built **from a git tag**, so the version it reports is the release it is, and a redeploy is
+reproducible from the deploy root and the tag alone.
+
+Set the deploy root once; everything below follows from it.
+
+```bash
+DEPLOY_ROOT=<your production root>            # e.g. .../mcp/dqm-assistant, on the service account
+TAG=v1.0.0                                    # the release to install
+
+mkdir -p "$DEPLOY_ROOT"
+cd "$DEPLOY_ROOT"
+git clone https://github.com/Mu2e/dqm-assistant.git     # only to get install.sh
+dqm-assistant/install.sh -h                             # what the flags mean
+dqm-assistant/install.sh --release "$DEPLOY_ROOT" "$TAG" --group mu2e --tranad
+```
+
+That leaves:
+
+```
+$DEPLOY_ROOT/releases/$TAG/venv/     a venv, and nothing else
+$DEPLOY_ROOT/current -> releases/$TAG
+$DEPLOY_ROOT/registry/mcp-servers.json
+$DEPLOY_ROOT/install-$TAG.log
+```
+
+The clone is only a bootstrap: the packages come from `git+...@$TAG`, not from it, so it can be
+old, moved or deleted afterwards. Everything an operator runs is in the venv's `bin/`:
+`dqm-assistant`, `start_mcp.sh`, `dqm-assistant-install-unit.sh`, `smoke_test_http.py`.
+
+**The service needs a config, and it must live outside `$DEPLOY_ROOT/releases`.** It decides
+which store and cache this instance owns, and a new release moves `current`, so anything under
+a release tree would quietly stop being the data served. Start from
+[assistant/config.example.yaml](assistant/config.example.yaml) and give `store:`/`cache:`
+absolute paths.
+
+```bash
+CONFIG=<the service's config>                 # outside $DEPLOY_ROOT/releases
+KEYS=<the service account's mikey keys file>
+
+# a bearer token per caller -- HTTP does not serve without auth
+mikey --keys-file "$KEYS" generate <username> --note dqm-assistant
+
+# render the systemd --user unit, link it, enable and start it
+"$DEPLOY_ROOT"/current/venv/bin/dqm-assistant-install-unit.sh \
+    --config "$CONFIG" --mikey-keys-file "$KEYS"
+loginctl enable-linger                        # once per account: survive logout
+
+# did it come up? handshake, all 12 tools, and no token must get a 401
+"$DEPLOY_ROOT"/current/venv/bin/python \
+    "$DEPLOY_ROOT"/current/venv/bin/smoke_test_http.py --token <token>
+```
+
+Then the usual `systemctl --user status|restart|stop dqm-assistant`, and
+`journalctl --user -u dqm-assistant -f` for the log — the server writes to stderr, so that is
+where the store it resolved and each assessment's progress appear.
+
+`dqm-assistant-install-unit.sh` writes the unit into the release's own
+`venv/share/dqm-assistant/` and registers it with `systemctl --user link`, so the unit lives
+beside the code it starts and `~/.config` holds only a pointer. Re-running it after a redeploy
+or a changed flag picks up the new `ExecStart`, but does not restart a running process. It
+refuses to write a unit that cannot work: a missing keys file, or a config, store or cache
+inside a release tree. `systemd/dqm-assistant.service.example` is the same unit as a reference
+template, for reading or for installing by hand.
+
+**Upgrading** is the same command with a new tag; `current` moves when the new release has
+built and passed its import check, so a failed install leaves the running service alone.
+Restart it to pick the new release up:
+
+```bash
+dqm-assistant/install.sh --release "$DEPLOY_ROOT" v1.1.0 --group mu2e --tranad
+systemctl --user restart dqm-assistant
+```
+
+Port **8011** is this server's assignment in aitools'
+[`registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json),
+and is the default on every side — the server, the unit script and the smoke test — so it only
+needs naming (`--port`) for a test instance sharing a host with the service. The rest of the
+detail — what the config decides, why one store is shared, where secrets go, the thread budget,
+and the `PYTHONPATH` trap the unit guards against — is in
+[assistant/README.md](assistant/README.md#central-install-aitools-mcp-layout).
+
+## Install for testing
+
+A clone and a venv, installed **editable**, so an edit is live on the next run. No systemd, no
+deploy root, and a store private to you.
 
 ```bash
 git clone https://github.com/Mu2e/dqm-assistant.git && cd dqm-assistant
-./install.sh --tranad --hydra  # venv in .venv; without them: no torch (KS, vision and alarms only)
+./install.sh --tranad --hydra                 # venv in .venv
 .venv/bin/python -m pytest -q assistant/tests
+cp assistant/config.example.yaml /exp/mu2e/data/users/$USER/dqm-assistant/config.yaml  # adjust
+.venv/bin/start_mcp.sh --check                # imports only, starts nothing
 ```
 
-`install.sh` (uv, Python 3.12) installs:
+Then run it over stdio (`.venv/bin/start_mcp.sh`) or, for an HTTP instance of your own,
+`MIKEY_KEYS_FILE=<keys> .venv/bin/dqm-assistant --config <cfg> --http --port <not 8011>`.
+Running the tests needs none of it: they use fake detectors.
+
+The two flags are independent and may be given together, in either order. Every method's
+*code* installs either way — `mu2e-histcompare` carries ks, vision and hydra in one wheel — so
+what a flag adds is the heavy dependency a method needs:
+
+| | adds | tranad | hydra | ks, vision, alarms |
+|---|---|---|---|---|
+| `./install.sh` | — | | | ✓ |
+| `./install.sh --hydra` | torch | | ✓ | ✓ |
+| `./install.sh --tranad` | torch, `mu2e_tranad`, `tranad-score` | ✓ | ✓ | ✓ |
+| `./install.sh --tranad --hydra` | the same as `--tranad` | ✓ | ✓ | ✓ |
+
+So `--tranad` already gives a working hydra: `--hydra`'s whole contribution is torch, which
+`--tranad` installs anyway. Pass both to say what you are relying on; pass `--hydra` alone for
+the histogram CNN without TranAD's packages. Each detector still has to be turned on in the
+config, and hydra needs its model directory.
+
+## What gets installed
+
+`install.sh` (uv, Python 3.12) builds one venv from git sources; no local checkout of anyone
+else's code is needed.
 
 | Package | From | Why |
 |---|---|---|
-| this repo's `assistant/` and `tranad-score/` | editable | the server and the TranAD scorer |
+| this repo's `assistant/` and `tranad-score/` | the tag, with `--release`; editable from the clone otherwise | the server and the TranAD scorer |
 | `mu2e-dqm[hist,evaluate]` | [Mu2e/DQM](https://github.com/Mu2e/DQM) @ v2.2.0: v2.1.8 plus the TranAD evaluator | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
-| `mu2e-histcompare[vision]` | [Mu2e/mu2e-histcompare](https://github.com/Mu2e/mu2e-histcompare) @ v1.0.0 | the histogram methods: KS, vision LLM, HYDRA (`--hydra` adds torch) |
+| `mu2e-histcompare[vision]` | [Mu2e/mu2e-histcompare](https://github.com/Mu2e/mu2e-histcompare) @ v1.0.0 | the histogram methods: KS, vision LLM, HYDRA |
 | `mikey` | [Mu2e/aitools](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), `main` | the bearer-token check the Mu2e MCP servers share; required to serve `--http` (`MIKEY_KEYS_FILE`), unused by stdio |
 | `mu2e_tranad` | [Mu2e/mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ v1.0.0 | TranAD evaluation (`--tranad`) |
 | `mcp`, `torch` (CPU), ... | PyPI | |
 
 Each git source can be overridden with an environment variable (`DQM_SPEC`,
-`MU2E_HISTCOMPARE_SPEC`, `MIKEY_SPEC`, `MU2E_TRANAD_SPEC`), set to another ref or to a path
-to a local clone. The defaults pin the commits dqm-assistant was tested with, except mikey,
-which tracks `aitools` main as it does for every other MCP that uses it — pinning it here
-alone would leave this server on an old verifier when a fix lands for all of them. The
-TranAD model itself is a copy of ANL's anldq implementation kept inside mu2e_tranad, so
-the private ANL repository is not needed. See the header of `install.sh`.
+`MU2E_HISTCOMPARE_SPEC`, `MIKEY_SPEC`, `MU2E_TRANAD_SPEC`, and with `--release`
+`DQM_ASSISTANT_REPO`), set to another ref or to a path to a local clone — which is how you
+deploy a branch for testing. The defaults pin the releases dqm-assistant was tested with,
+except mikey, which tracks `aitools` main as it does for every other MCP that uses it; pinning
+it here alone would leave this server on an old verifier when a fix lands for all of them. The
+TranAD model itself is a copy of ANL's anldq implementation kept inside mu2e_tranad, so the
+private ANL repository is not needed. See the header of `install.sh`.
 
-**Versions.** Every package above takes its version from the repository's nearest git tag
-(`setuptools_scm`), so what `pip list` reports is the release that was installed and
-releasing is `git tag`. An install off a branch instead of a tag says so: `1.0.1.dev6+g<sha>`
-is six commits past v1.0.0. `get_server_info` reports this repository's version, and the
-assistant's share of it is part of the provenance fingerprint -- a new release makes stored
-assessments stale and `assess_run` recomputes them.
+**Versions.** Every package above takes its version from its repository's nearest git tag
+(`setuptools_scm`), so what `pip list` reports is the release that was installed and releasing
+is `git tag`. A test install off a branch says so: `1.0.1.dev6+g<sha>` is six commits past
+v1.0.0. `get_server_info` reports this repository's version, and the assistant's share of it is
+part of the provenance fingerprint — a new release makes stored assessments stale and
+`assess_run` recomputes them.
 
 Also needed:
 - **A harness**: hep-genesis from [Mu2e/aitools](https://github.com/Mu2e/aitools)
   (`harness/hep-genesis`). Using it from a browser: [WEB_UI.md](WEB_UI.md). The command
   line and the `servers.json` entry: [assistant/README.md](assistant/README.md#in-hep-genesis-mu2e-aitools-harness).
   Keeping conclusions in agentlog: [assistant/README.md](assistant/README.md#with-agentlog-keeping-the-conclusions).
-- **Per-user data** outside the repo: config, trained TranAD model (a mu2e_tranad bundle),
-  histogram cache and store, by default in `/exp/mu2e/data/users/$USER/dqm-assistant/`.
-  Start from [assistant/config.example.yaml](assistant/config.example.yaml).
+- **Data** outside the repo: the config, a trained TranAD model (a mu2e_tranad bundle),
+  the histogram cache and the store. For the service, a fixed area of its account; for a test
+  instance, `/exp/mu2e/data/users/$USER/dqm-assistant/` by default.
 - **Access** to the Mu2e DQM database (Query Engine) and, for KS, the DQM histogram files
   on /pnfs.
 
-## Deploy as a service
-
-The install above gives a venv you run yourself: stdio for hep-genesis, or `--http` for a test
-instance. A production instance is a versioned release plus a `systemd --user` unit, the same
-layout and the same two scripts every [aitools](https://github.com/Mu2e/aitools) MCP uses.
-
-```bash
-git clone https://github.com/Mu2e/dqm-assistant.git && cd dqm-assistant
-git checkout v1.0.0                 # a release is installed from a tag; the version comes from it
-
-# 1. the release: releases/<version>/ with its own venv, and current -> it
-./install.sh --release <deploy-root>/dqm-assistant 1.0.0 --group mu2e --tranad
-
-# 2. a bearer token per caller -- HTTP does not serve without auth
-mikey --keys-file <keys-file> generate <username> --note dqm-assistant
-
-# 3. render the unit, link it, enable and start it
-<deploy-root>/dqm-assistant/current/scripts/dqm-assistant-install-unit.sh \
-    --config <the service's config> --mikey-keys-file <keys-file> --port 8011
-loginctl enable-linger              # once per account, so the service survives logout
-
-# 4. check it came up: the MCP handshake, all 12 tools, and that no token gets a 401
-<deploy-root>/dqm-assistant/current/venv/bin/python \
-    <deploy-root>/dqm-assistant/current/scripts/smoke_test_http.py \
-    http://127.0.0.1:8011 --token <token>
-```
-
-After that it is the usual `systemctl --user status|restart|stop dqm-assistant`, and
-`journalctl --user -u dqm-assistant -f` for the log — the server writes to stderr, so that is
-where the store it resolved at startup and each assessment's progress appear.
-
-The same release also serves stdio, for a harness that starts its own process: the entry point
-is `current/scripts/start_mcp.sh` (`--check` tests the imports and starts nothing), and
-`install.sh --release` writes a ready `mcpServers` entry for it to
-`<deploy-root>/dqm-assistant/registry/mcp-servers.json`. Steps 2–4 above are only for HTTP;
-stdio needs no token.
-
-`dqm-assistant-install-unit.sh` writes the unit into the release's own
-`share/dqm-assistant.service` and registers it with `systemctl --user link`, so the unit lives
-beside the code it starts and `~/.config` holds only a pointer to it. Re-running it after a
-redeploy or a changed flag is safe and picks up the new `ExecStart`, though it does not restart
-a running process. It refuses to write a unit that cannot work: a missing mikey keys file (an
-empty one would answer 401 to everything), or a config, store or cache **inside** the release
-tree, which the next release would quietly orphan. `systemd/dqm-assistant.service.example` is
-the same unit as a reference template, for reading or for installing by hand.
-
-8011 is this server's port in aitools'
-[`registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json),
-and it is the default on both sides — the server's own `--port` and the unit script's — so
-`--port` above is only making it explicit. A test instance on a host already running the
-service is what needs a different one.
-
-The rest — what the service config decides, why one store is shared by every caller, where
-secrets go, and the `PYTHONPATH` trap the unit guards against — is in
-[assistant/README.md](assistant/README.md#as-an-http-service-port-8011).
 
 ## Layers
 

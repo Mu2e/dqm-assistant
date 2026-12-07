@@ -6,7 +6,7 @@ tools are all there. The thing to run right after `dqm-assistant-install-unit.sh
 Run with the release's own Python, which is the one that has `mcp`:
 
   <deploy-root>/current/venv/bin/python \
-      <deploy-root>/current/scripts/smoke_test_http.py http://127.0.0.1:8011 --token <token>
+      <deploy-root>/current/venv/bin/smoke_test_http.py http://127.0.0.1:8011 --token <token>
 
 The token is a mikey bearer token for this service's keys file, from
 `mikey --keys-file <keys> generate <username>`; $DQM_ASSISTANT_TOKEN is used if --token is
