@@ -139,9 +139,9 @@ else's code is needed.
 |---|---|---|
 | this repo's `assistant/` and `tranad-score/` | the tag, with `--release`; editable from the clone otherwise | the server and the TranAD scorer |
 | `mu2e-dqm[hist,evaluate]` | [Mu2e/DQM](https://github.com/Mu2e/DQM) @ v2.2.0: v2.1.8 plus the TranAD evaluator | DQM database reader, histogram reading, evaluator API, `dqm.evaluate.tranad` |
-| `mu2e-histcompare[vision]` | [Mu2e/mu2e-histcompare](https://github.com/Mu2e/mu2e-histcompare) @ v1.0.0 | the histogram methods: KS, vision LLM, HYDRA |
+| `mu2e-histcompare[vision]` | [Mu2e/mu2e-histcompare](https://github.com/Mu2e/mu2e-histcompare) @ v1.0.1 | the histogram methods: KS, vision LLM, HYDRA |
 | `mikey` | [Mu2e/aitools](https://github.com/Mu2e/aitools/tree/main/mcp/mikey), `main` | the bearer-token check the Mu2e MCP servers share; required to serve `--http` (`MIKEY_KEYS_FILE`), unused by stdio |
-| `mu2e_tranad` | [Mu2e/mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ v1.0.0 | TranAD evaluation (`--tranad`) |
+| `mu2e_tranad` | [Mu2e/mu2e-tranad](https://github.com/Mu2e/mu2e-tranad) @ v1.0.1 | TranAD evaluation (`--tranad`) |
 | `mcp`, `torch` (CPU), ... | PyPI | |
 
 Each git source can be overridden with an environment variable (`DQM_SPEC`,

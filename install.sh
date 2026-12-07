@@ -140,10 +140,14 @@ dest="${pos[0]:-$here/.venv}"
 DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@v2.2.0#subdirectory=python}"
 # v1.0.0 is the release that vendored mu2e-histcompare's two submodules into the repository;
 # before it, installing this package also cloned two personal repositories, because its
-# pyproject built them into the wheel unconditionally.
-MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/Mu2e/mu2e-histcompare@v1.0.0}"
+# pyproject built them into the wheel unconditionally. v1.0.1 adds nothing but the switch to
+# setuptools_scm -- pinned here because v1.0.0 predates it and so still reports the stale
+# hand-written 0.2.0, which would go into this server's provenance fingerprints.
+MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/Mu2e/mu2e-histcompare@v1.0.1}"
 MIKEY_SPEC="${MIKEY_SPEC:-mikey @ git+https://github.com/Mu2e/aitools#subdirectory=mcp/mikey}"
-MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@v1.0.0}"
+# v1.0.1 for the same reason as mu2e-histcompare: at v1.0.0 the version was still a literal
+# in __init__.py, so an install from that tag reports 0.1.0 however it was tagged.
+MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@v1.0.1}"
 # Beyond torch and mu2e_tranad's own requirements
 TRANAD_DEPS=(pyyaml)
 
