@@ -41,8 +41,11 @@ $PY -m pytest -q tests                                             # offline: fa
 $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 ./start-stdio.sh                                                   # stdio, for hep-genesis
 MIKEY_KEYS_FILE=/path/to/keys \
-  $PY -m dqm_assistant.server --config $CFG --http --port 8030     # HTTP, next to the other servers
+  $PY -m dqm_assistant.server --config $CFG --http               # HTTP on 8011; --port to move it
 ```
+
+A test instance on a host that already runs the service needs `--port` to avoid it: the
+default is the one number this server is known by, not a second one reserved for testing.
 
 ### Auth: mikey, required for HTTP
 
@@ -55,7 +58,7 @@ MCP:
 
 ```bash
 mikey --keys-file /path/to/keys generate <username> --note "dqm-assistant"   # once per caller
-MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http --port 8030
+MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http
 ```
 
 `--http` without it does not start:
@@ -68,7 +71,7 @@ Callers then send `Authorization: Bearer <token>`; without one, or with a token 
 the keys file, the endpoint answers 401. A client registers it the usual way:
 
 ```bash
-claude mcp add --transport http --scope user dqm-assistant http://<host>:8030/mcp \
+claude mcp add --transport http --scope user dqm-assistant http://<host>:8011/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
@@ -109,6 +112,37 @@ vision detector), and overwrites it with its own fingerprint; the service then d
 back. And the per-run lock and the concurrency bound in `Service` are per process, so a
 second process duplicates work the service is already doing. A test instance with its own
 store — the default — has neither problem.
+
+### How many threads: `max_concurrent_assessments` sets the budget
+
+The MCP SDK runs every sync tool function in a worker thread, so tool calls overlap, and this
+is a service host of a few cores rather than a batch node. Two things multiply there, and
+`max_concurrent_assessments` (default 2) is the one number that bounds both — the server
+derives the rest at startup, logs them, and reports them in `get_server_info` under `limits`
+alongside `cores`:
+
+| | bound | on 4 cores, 2 slots |
+|---|---|---|
+| assessments computing at once | `max_concurrent_assessments` (semaphore in `Service`) | 2 |
+| torch intra-op threads | cores ÷ slots | 2 |
+| tool calls holding a worker thread | max(2 × cores, slots + 2) | 8 |
+
+The torch line is the one that is easy to miss. **torch gives every calling thread its own
+intra-op team** of `torch.get_num_threads()` workers, and that defaults to the core count — so
+it is per caller, not shared. Measured on a 4-core host, one torch caller takes the process
+from 4 OS threads to 8, two to 12, four to 20; two assessments with the in-process `tranad`
+detector then run about 8 compute threads on 4 cores, which timed slower than giving each of
+them 2 (0.14 s against 0.10 s for the same work). numpy/OpenBLAS does **not** behave this way —
+it shares one pool across callers — so the KS and histogram-summing path needed nothing.
+
+The worker-thread cap matters because `assess_run` was the only tool bounded at all: `compare`,
+`history` and the three `plot_*` tools inherit the SDK's default limiter, which is 40. Forty
+concurrent histogram reads and matplotlib figures is unbounded memory, and far wider than
+helps on a few cores. The cap stays above the assessment slots, so assessments cannot be
+starved of threads by cheap calls.
+
+A bigger machine needs only `max_concurrent_assessments` raised; a tranad or vision detector is
+not cheap, so raise it only if the cores are there.
 
 ### Central install (aitools MCP layout)
 
@@ -184,14 +218,20 @@ service a fixed area of the service account named by absolute `store:`/`cache:` 
 
 #### Which port
 
-**8011** is dqm-assistant's assignment in the registry
-(`aitools/mcp/registry/config/ports.json`); it is what the unit serves on and what
-`dqm-assistant-install-unit.sh` defaults to.
+**8011**, everywhere: it is dqm-assistant's assignment in the registry
+(`aitools/mcp/registry/config/ports.json`), what the unit serves on, what
+`dqm-assistant-install-unit.sh` defaults to, and the server's own `--port` default. One number
+means a client, a unit and an ad-hoc `--http` run cannot disagree about where this server
+lives, and nothing has to be kept in step by hand.
 
-The server's own `--port` default is **8030**, deliberately *not* the service port, so an
-ad-hoc `--http` run for testing cannot collide with the running service or be mistaken for it
-by a client pointed at the wrong one. (It used 8010 until 2026-11-22, which is agentlog's port
-in the registry.)
+So a *test* instance on a host that already runs the service is the case that needs `--port`,
+and it should get one well clear of the registry's range rather than another assigned server's.
+`get_server_info` reports the config and store an instance resolved, which is how to tell which
+one you have reached.
+
+(The default was 8030 until this was made uniform, and 8010 until 2026-11-22 — which is
+agentlog's port, so a client configured in that window may be pointed at the wrong server
+entirely.)
 
 ### In hep-genesis (Mu2e aitools harness)
 

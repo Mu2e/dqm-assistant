@@ -1,16 +1,20 @@
 """dqm-assistant as an MCP server: what an orchestrator (Genesis, Claude, ...) sees.
 
-    python -m dqm_assistant.server --config config.yaml                       # stdio (Genesis local)
-    python -m dqm_assistant.server --config config.yaml --http --port 8030    # next to the mu2eaigpvm01 servers
+    python -m dqm_assistant.server --config config.yaml           # stdio (Genesis local)
+    python -m dqm_assistant.server --config config.yaml --http    # port 8011, this server's
+                                                                  # registry assignment
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import logging
 import os
 import sys
+
+import anyio.to_thread
 from pathlib import Path
 from typing import Optional
 
@@ -83,7 +87,79 @@ def _auth_kwargs() -> dict:
     return build_auth_kwargs()
 
 
-mcp = MCPServer("dqm-assistant", instructions=_instructions(), **_auth_kwargs())
+# --- The thread budget ------------------------------------------------------------------
+# This runs on a service host of a few cores, not a batch node, and two things multiply there
+# while only one of them was bounded.
+#
+# max_concurrent_assessments (Service) bounds how many assess_run calls COMPUTE at once, but
+# each of those is itself parallel, and torch gives every CALLING thread its own intra-op team
+# of torch.get_num_threads() workers -- which defaults to the core count. Measured on a 4-core
+# host: one torch caller takes the process from 4 OS threads to 8, two callers to 12, four to
+# 20. So two concurrent assessments with the in-process tranad detector run ~8 compute threads
+# on 4 cores, and that measured slower than giving each of them 2 (0.14 s against 0.10 s for
+# the same work). numpy/OpenBLAS does NOT behave this way -- it shares one pool across callers
+# (four callers, 8 threads total) -- so this is specific to torch.
+_THREAD_LIMIT: Optional[int] = None          # set by main(), read by _lifespan() in the loop
+
+
+def _bound_torch_threads(max_concurrent: int) -> int:
+    """Divide the cores between the assessment slots instead of promising all of them to each.
+    Returns the per-slot share (also when there is no torch, for the log line)."""
+    cores = len(os.sched_getaffinity(0))
+    per_slot = max(1, cores // max(1, max_concurrent))
+    try:
+        import torch
+    except ImportError:
+        return per_slot              # no --tranad/--hydra in this venv: nothing to bound
+    torch.set_num_threads(per_slot)
+    LOG.info("torch intra-op threads: %d (%d cores / %d assessment slot(s))",
+             per_slot, cores, max_concurrent)
+    # Inter-op threads are left alone on purpose: set_num_interop_threads raises once the pool
+    # exists, and inter-op parallelism is not where the per-caller teams come from.
+    return per_slot
+
+
+def _torch_threads() -> Optional[int]:
+    """What torch is actually set to, or None when this venv has no torch. Read from torch
+    rather than recomputed, so get_server_info reports the real value."""
+    torch = sys.modules.get("torch")
+    return torch.get_num_threads() if torch is not None else None
+
+
+def _thread_limit(max_concurrent: int) -> int:
+    """How many tool calls may occupy a worker thread at once.
+
+    Room for calls waiting on I/O -- histogram reads from /pnfs, the LLM gateway -- without
+    letting the cheap tools run 40 wide, and never tighter than the assessment slots plus
+    headroom, or an assessment could fail to get a thread at all.
+    """
+    return max(2 * len(os.sched_getaffinity(0)), max_concurrent + 2)
+
+
+@contextlib.asynccontextmanager
+async def _lifespan(_server):
+    """Bound the SDK's worker-thread pool, which is the only limit on every tool but assess_run.
+
+    mcp runs each sync tool function through anyio.to_thread.run_sync without passing a limiter
+    (utilities/func_metadata.py), so they all share anyio's default one: 40 threads. assess_run
+    is bounded by max_concurrent_assessments on top of that, but compare, history and the three
+    plot_* tools are not -- 40 concurrent histogram reads and matplotlib figures is unbounded
+    memory on a service host, and well past the width that buys anything on a few cores.
+
+    It has to happen here: the default limiter is an anyio RunVar, so it does not exist until
+    the event loop does, and main() runs before that.
+    """
+    if _THREAD_LIMIT:
+        limiter = anyio.to_thread.current_default_thread_limiter()
+        was = limiter.total_tokens
+        limiter.total_tokens = _THREAD_LIMIT
+        LOG.info("worker-thread limit: %d concurrent tool calls (SDK default was %g)",
+                 _THREAD_LIMIT, was)
+    yield
+
+
+mcp = MCPServer("dqm-assistant", instructions=_instructions(), lifespan=_lifespan,
+                **_auth_kwargs())
 _svc: Optional[Service] = None
 
 
@@ -319,9 +395,14 @@ def get_server_info() -> dict:
         "llm": s.llm is not None,
         "dqm_reader": s.reader is not None,
         # The numbers behind "this took minutes" and "this gave up waiting": see assess_run.
+        # cores/torch_threads/worker_threads are the thread budget this process is running
+        # under, which is what to look at when assessments are slower than they should be.
         "limits": {"max_concurrent_assessments": s.max_concurrent_assessments,
                    "assess_timeout_seconds": s.assess_timeout_seconds,
-                   "history_runs": s.history_runs},
+                   "history_runs": s.history_runs,
+                   "cores": len(os.sched_getaffinity(0)),
+                   "torch_threads": _torch_threads(),
+                   "worker_threads": _THREAD_LIMIT},
         # Part of the fingerprint: an upgrade here makes stored reports stale. Since the
         # version became the git tag this is the same string as `version` above; it is
         # kept as the field that says which number the fingerprint is built from.
@@ -337,13 +418,16 @@ def get_server_info() -> dict:
 
 
 def main(argv=None) -> None:
-    global _svc, _TRANSPORT
+    global _svc, _TRANSPORT, _THREAD_LIMIT
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
     ap.add_argument("--no-llm", action="store_true")
     ap.add_argument("--http", action="store_true")
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8030)
+    # dqm-assistant's assignment in aitools' registry/config/ports.json, which is also what
+    # dqm-assistant-install-unit.sh writes into the unit. One number, so an ad-hoc --http run
+    # and the service agree about where this server lives.
+    ap.add_argument("--port", type=int, default=8011)
     a = ap.parse_args(argv)
 
     # Nothing in this package configured logging, so every LOG.info in it -- the
@@ -371,6 +455,13 @@ def main(argv=None) -> None:
         sys.exit(1)
 
     _svc = Service(a.config, use_llm=not a.no_llm)
+
+    # Both derived from max_concurrent_assessments, so editing that one config key keeps the
+    # thread budget consistent instead of leaving a second number to remember. _THREAD_LIMIT is
+    # applied by _lifespan once the event loop exists.
+    _bound_torch_threads(_svc.max_concurrent_assessments)
+    _THREAD_LIMIT = _thread_limit(_svc.max_concurrent_assessments)
+
     _TRANSPORT = "streamable-http" if a.http else "stdio"
     if a.http:
         LOG.info("serving streamable-http on %s:%s, auth=mikey (%s)",
