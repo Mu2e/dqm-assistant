@@ -3,10 +3,10 @@
 tools are all there. The thing to run right after `dqm-assistant-install-unit.sh`, to answer
 "did it actually come up" with something better than `systemctl status`.
 
-Run with the release's own Python, which is the one that has `mcp`:
+Installed into the release's venv/bin, so it runs directly -- it carries its own
+interpreter, which is the one that has `mcp`:
 
-  <deploy-root>/current/venv/bin/python \
-      <deploy-root>/current/scripts/smoke_test_http.py http://127.0.0.1:8011 --token <token>
+  <deploy-root>/current/venv/bin/smoke_test_http.py --token <token>
 
 The token is a mikey bearer token for this service's keys file, from
 `mikey --keys-file <keys> generate <username>`; $DQM_ASSISTANT_TOKEN is used if --token is
@@ -19,8 +19,10 @@ Usage:
   smoke_test_http.py [base-url] [--token T] [--no-auth-check] [--timeout S]
 """
 
-from __future__ import annotations
-
+# No `from __future__ import annotations` here, deliberately: installing this file as a script
+# makes setuptools replace the shebang with an sh/Python polyglot header (it does that whenever
+# the interpreter path is long), which is a string literal, so a __future__ import is no longer
+# the first statement in the file and Python refuses to run it. Nothing below needs it.
 import argparse
 import asyncio
 import json

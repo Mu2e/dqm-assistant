@@ -163,16 +163,15 @@ as `dqm-assistant` on **8011**, next to `dqm` (8001) … `agentlog` (8010):
 
 ```bash
 mikey --keys-file <keys> generate <username> --note dqm-assistant      # per caller
-<deploy-root>/current/scripts/dqm-assistant-install-unit.sh \
+<deploy-root>/current/venv/bin/dqm-assistant-install-unit.sh \
     --config /abs/path/to/the/service/config.yaml \
-    --mikey-keys-file <keys> --port 8011
+    --mikey-keys-file <keys>
 loginctl enable-linger                                                 # once per account
 systemctl --user status dqm-assistant
 journalctl --user -u dqm-assistant -f                                  # stderr goes here
 
 # did it really come up?
-<deploy-root>/current/venv/bin/python \
-    <deploy-root>/current/scripts/smoke_test_http.py http://127.0.0.1:8011 --token <token>
+<deploy-root>/current/venv/bin/smoke_test_http.py --token <token>
 ```
 
 `smoke_test_http.py` is the check worth running before telling anyone the service exists:
@@ -186,7 +185,7 @@ leave an open port, and one call on this one can cost minutes of CPU, LLM tokens
 the shared store. Nothing expensive is called — only `get_server_info`.
 
 The script renders a `systemd --user` unit into the release's own
-`share/dqm-assistant.service` and `systemctl --user link`s it, so the unit content lives with
+`venv/share/dqm-assistant/dqm-assistant.service` and `systemctl --user link`s it, so the unit content lives with
 the code it starts and `~/.config` holds only a pointer — the same arrangement as
 `aitools/mcp/{dqm,memory,agentlog}`. It is safe to re-run after a redeploy or a changed flag;
 that picks up the new `ExecStart` but does not restart a running process.

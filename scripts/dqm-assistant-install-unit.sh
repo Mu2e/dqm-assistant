@@ -9,25 +9,25 @@ Usage:
                                 [--env-file <path>] [--no-llm] [--no-enable]
 
 Renders a systemd --user unit that serves dqm-assistant over HTTP, into THIS
-release's own share/ directory (share/dqm-assistant.service), and registers it
-with `systemctl --user link` -- which puts a symlink in ~/.config/systemd/user
+release's own share/dqm-assistant/dqm-assistant.service, and registers it with
+`systemctl --user link` -- which puts a symlink in ~/.config/systemd/user
 pointing back here. The unit content stays with the code it starts; ~/.config
 only ever holds a pointer. Same arrangement as aitools/mcp/{dqm,memory,agentlog}.
 
 Run it from the release you want to serve:
-  <deploy-root>/current/scripts/dqm-assistant-install-unit.sh ...
+  <deploy-root>/current/venv/bin/dqm-assistant-install-unit.sh ...
 
 --config is REQUIRED and is the service's own config, not a user's. It decides
 which store and cache this instance owns (relative paths in it resolve against
 the config file), so it is the one setting that must not be left to a default:
-server.py takes --config with no fallback, and start-stdio.sh's
+server.py takes --config with no fallback, and start_mcp.sh's
 /exp/mu2e/data/users/$USER/... default is for a test instance, not for this.
 
-This script refuses a config, store or cache INSIDE the release tree. A new
-release is a fresh rsync of releases/<version>/ with `current` moved onto it,
-so data underneath one is orphaned by the next install -- it does not vanish,
-it just stops being the data the service reads, which is worse. Put them in a
-fixed area of the account that runs this.
+This script refuses a config, store or cache INSIDE the release tree. Every
+release is its own releases/<ref>/ with `current` moved onto it, so data
+underneath one is orphaned by the next install -- it does not vanish, it just
+stops being the data the service reads, which is worse. Put them in a fixed
+area of the account that runs this.
 
 --mikey-keys-file is REQUIRED: the server refuses to serve HTTP without
 bearer-token auth, because the port is reachable by anyone who can route to it
@@ -62,7 +62,7 @@ Requires linger for the account, so the service survives logout:
   loginctl enable-linger
 
 Example:
-  <deploy-root>/current/scripts/dqm-assistant-install-unit.sh \
+  <deploy-root>/current/venv/bin/dqm-assistant-install-unit.sh \
       --config /exp/mu2e/data/dqm-assistant/config.yaml \
       --mikey-keys-file /exp/mu2e/app/users/mu2eai/mcp/mikey/keys \
       --port 8011
@@ -92,12 +92,23 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
-py="$root/venv/bin/python"
+# Installed into the venv's bin/ (script-files in assistant/pyproject.toml), so the
+# interpreter to serve with is this script's own sibling and nothing needs substituting --
+# the same trick aitools' *-mcp-install-unit.sh scripts use. Run from a clone instead, where
+# the sibling is not a python, fall back to the venv install.sh built at the repository root.
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+if [[ -x "$here/python" ]]; then
+  py="$here/python"
+  root="$(cd "$here/.." && pwd -P)"            # the venv
+else
+  root="$(cd "$here/.." && pwd -P)"            # the clone
+  py="$root/.venv/bin/python"
+  [[ -x "$py" ]] || py="$root/venv/bin/python"
+fi
 
 [[ -n "$config" ]] || { echo "ERROR: --config is required (the service's own config)" >&2; usage; }
 [[ -n "$mikey_keys_file" ]] || { echo "ERROR: --mikey-keys-file is required (HTTP will not serve without auth)" >&2; usage; }
-[[ -x "$py" ]] || { echo "ERROR: no venv at $root/venv -- run install.sh --release first" >&2; exit 2; }
+[[ -x "$py" ]] || { echo "ERROR: no interpreter found next to $here or at $root/.venv -- run install.sh --release first" >&2; exit 2; }
 [[ -r "$config" ]] || { echo "ERROR: config not readable: $config" >&2; exit 2; }
 [[ -f "$mikey_keys_file" ]] || {
   echo "ERROR: mikey keys file does not exist: $mikey_keys_file" >&2
@@ -128,19 +139,24 @@ print(here(cfg.get("store")), here(cfg.get("cache")))
 PY
 )
 
-# Compare RESOLVED paths. $root comes from `pwd -P`, so it is always the real
-# releases/<version>/ even when this script was invoked through `current`, while a path out of
-# the config is whatever the config spelled. Written as <deploy-root>/current/var/store -- the
-# most natural way to get this wrong, and the worst, since `current` moves with every release --
-# it names a location inside a release tree without looking like one, and an unresolved
-# comparison misses it.
+# Compare RESOLVED paths. $root comes from `pwd -P`, so it is always under the real
+# releases/<ref>/ even when this script was invoked through `current`, while a path out of the
+# config is whatever the config spelled. Written as <deploy-root>/current/var/store -- the most
+# natural way to get this wrong, and the worst, since `current` moves with every release -- it
+# names a location inside a release tree without looking like one, and an unresolved comparison
+# misses it.
+#
+# Anything under releases/ is inside SOME release tree, not just this one, so look for that
+# directory rather than only the current release. The walk is bounded and only accepts a
+# directory actually named releases/, so running this from a clone that happens to sit a couple
+# of levels below something else cannot condemn a whole unrelated area.
 releases_dir=""
-if [[ "$(basename "$(dirname "$root")")" == "releases" ]]; then
-  # A --release layout: anything under releases/ is inside SOME release tree, not just this
-  # one. Only trusted when the parent really is releases/, so that running this from a plain
-  # clone cannot condemn the clone's whole parent directory.
-  releases_dir="$(dirname "$root")"
-fi
+d="$root"
+for _ in 1 2 3; do
+  d="$(dirname "$d")"
+  [[ "$d" == "/" ]] && break
+  if [[ "$(basename "$d")" == "releases" ]]; then releases_dir="$d"; break; fi
+done
 
 for p in "$config:config" "$store:store" "$cache:cache"; do
   path="${p%:*}" what="${p##*:}"
@@ -160,11 +176,17 @@ for p in "$config:config" "$store:store" "$cache:cache"; do
   fi
 done
 
-share_dir="$root/share"
+share_dir="$root/share/dqm-assistant"
 unit_file="$share_dir/dqm-assistant.service"
 mkdir -p "$share_dir"
 
-exec_start="$py -m dqm_assistant.server --config $config --http --host=$host --port=$port"
+# The console script if it is there (a release: it is this script's sibling in the venv's
+# bin/), else the module, which is what a clone has.
+if [[ -x "$here/dqm-assistant" ]]; then
+  exec_start="$here/dqm-assistant --config $config --http --host=$host --port=$port"
+else
+  exec_start="$py -m dqm_assistant.server --config $config --http --host=$host --port=$port"
+fi
 (( no_llm )) && exec_start="$exec_start --no-llm"
 
 environment_lines="Environment=MIKEY_KEYS_FILE=$mikey_keys_file"

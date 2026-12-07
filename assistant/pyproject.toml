@@ -35,5 +35,20 @@ llm = ["openai", "mu2e-histcompare[vision]"]   # the L2 report-text pass (llm.py
 hydra = ["mu2e-histcompare[hydra]"]             # torch, for the hydra detector
 test = ["pytest"]
 
+[project.scripts]
+# So the systemd unit's ExecStart is a program rather than `python -m`, and so a release that
+# is only a venv still has something to run. Same shape as aitools' dqm-mcp.
+dqm-assistant = "dqm_assistant.server:main"
+
 [tool.setuptools]
 packages = ["dqm_assistant", "dqm_assistant.detectors"]
+# Installed into the venv's bin/ next to the console script above. A production release is a
+# venv and nothing else -- no copy of this repository -- so every script an operator runs after
+# the install has to arrive this way. The paths reach up out of assistant/ because these are
+# repository-level tooling that happens to ship with this package; setuptools resolves them
+# relative to this file and puts them in the wheel's .data/scripts/.
+script-files = [
+    "../scripts/start_mcp.sh",                    # stdio entry point (also --check)
+    "../scripts/dqm-assistant-install-unit.sh",   # renders + links the systemd --user unit
+    "../scripts/smoke_test_http.py",              # is the HTTP service actually up
+]

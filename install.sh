@@ -2,18 +2,34 @@
 # Build the Python environment for dqm-assistant from git sources only: no local checkouts of
 # anyone's other code are needed.
 #
+#   ./install.sh --release DEPLOY_ROOT REF [--group GROUP] [--tranad] [--hydra] [--python V]
 #   ./install.sh [DEST] [--tranad] [--hydra] [--python VERSION]
-#   ./install.sh --release TARGET_ROOT VERSION [--group GROUP] [--tranad] [--hydra] [--python VERSION]
 #
-#   DEST       the venv to create or update (default: .venv in this repository)
-#   --release  a central install in the aitools MCP layout (as aitools/mcp/dqm):
-#                TARGET_ROOT/releases/VERSION/       a copy of this repository, with venv/
-#                TARGET_ROOT/current -> releases/VERSION
-#                TARGET_ROOT/registry/mcp-servers.json   entry "dqm-assistant"
-#                TARGET_ROOT/install-VERSION.log
-#              e.g. ./install.sh --release /exp/mu2e/app/users/mu2epro/mcp/deploy/dqm-assistant 0.1.0 --group mu2e
-#              An existing release is never overwritten: use a new VERSION.
-#   --group    with --release: chgrp TARGET_ROOT to GROUP, group-writable, setgid directories
+#   --release  the production install, in the aitools MCP layout (as aitools/mcp/dqm):
+#
+#                DEPLOY_ROOT/releases/REF/venv/   a venv, and NOTHING else -- no copy of
+#                                                 this repository
+#                DEPLOY_ROOT/current -> releases/REF
+#                DEPLOY_ROOT/registry/mcp-servers.json   entry "dqm-assistant"
+#                DEPLOY_ROOT/install-REF.log
+#
+#              REF is a git ref of THIS repository, normally a release tag, and it is what
+#              gets installed: the packages come from `git+<url>@REF`, not from the clone you
+#              are running this from. So the version a release reports is the tag it was
+#              built from, and the clone only has to be new enough to have this script.
+#
+#              Everything an operator runs afterwards is in the venv's bin/:
+#                current/venv/bin/dqm-assistant                    the server
+#                current/venv/bin/start_mcp.sh                     stdio entry point, --check
+#                current/venv/bin/dqm-assistant-install-unit.sh    the systemd --user unit
+#                current/venv/bin/smoke_test_http.py               is the service up
+#
+#              e.g. ./install.sh --release "$DEPLOY_ROOT" v1.0.0 --group mu2e --tranad
+#              An existing release is never overwritten: use a new REF.
+#
+#   DEST       (testing) the venv to create or update, from THIS working tree, installed
+#              editable (default: .venv in this repository)
+#   --group    with --release: chgrp DEPLOY_ROOT to GROUP, group-writable, setgid directories
 #   --tranad   also install TranAD: tranad-score, mu2e_tranad and torch (CPU)
 #   --hydra    also install torch (CPU), for the hydra histogram detector
 #   --python   Python for the venv (default 3.12; uv downloads it if needed)
@@ -28,13 +44,16 @@
 #                      server requires it to serve --http (MIKEY_KEYS_FILE)
 #   MU2E_TRANAD_SPEC   mu2e_tranad (TranAD training/evaluation; carries its own copy
 #                      of the ANL TranAD model, so anldq is not needed)          --tranad
+#   DQM_ASSISTANT_REPO with --release, where to install dqm-assistant and tranad-score FROM
+#                      (default: this clone's `mu2e` remote, else Mu2e/dqm-assistant). Point
+#                      it at a fork to deploy a branch for testing.
 #
-# The defaults pin the commits dqm-assistant was tested with, except mikey, which tracks
+# The defaults pin the releases dqm-assistant was tested with, except mikey, which tracks
 # aitools main as it does for every other MCP that uses it -- pinning it here alone would
 # leave this server on an old verifier when a fix lands for all of them.
 #
 # Needs: git with read access to the repositories, and network access (PyPI, GitHub).
-# Writes only DEST, plus uv's cache in $UV_CACHE_DIR (default /tmp/$USER/uv-cache).
+# Writes only the venv (DEST, or the release), plus uv's cache in $UV_CACHE_DIR.
 
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
@@ -54,28 +73,37 @@ while [[ $# -gt 0 ]]; do
 done
 
 if (( release )); then
-  [[ ${#pos[@]} -eq 2 ]] || { echo "--release needs TARGET_ROOT VERSION" >&2; exit 2; }
-  target="$(mkdir -p "${pos[0]}" && cd "${pos[0]}" && pwd -P)" version="${pos[1]}"
-  rel="$target/releases/$version"
-  [[ ! -e "$rel" ]] || { echo "release $rel exists; use a new VERSION" >&2; exit 2; }
+  [[ ${#pos[@]} -eq 2 ]] || { echo "--release needs DEPLOY_ROOT REF" >&2; exit 2; }
+  target="$(mkdir -p "${pos[0]}" && cd "${pos[0]}" && pwd -P)" ref="${pos[1]}"
+  rel="$target/releases/$ref"
+  [[ ! -e "$rel" ]] || { echo "release $rel exists; use a new REF" >&2; exit 2; }
+
+  # Where to install dqm-assistant and tranad-score from. The release is built from a git ref,
+  # not from this clone, so that its setuptools_scm version is the tag rather than whatever
+  # the clone happens to be -- and so that a deploy is reproducible from DEPLOY_ROOT and REF
+  # alone. The clone is only the thing that carries this script.
+  repo="${DQM_ASSISTANT_REPO:-$(git -C "$here" remote get-url mu2e 2>/dev/null \
+        || echo https://github.com/Mu2e/dqm-assistant)}"
+  git ls-remote --exit-code "$repo" "refs/tags/$ref" >/dev/null 2>&1 \
+    || git ls-remote --exit-code "$repo" "refs/heads/$ref" >/dev/null 2>&1 \
+    || { echo "no tag or branch '$ref' in $repo" >&2
+         echo "  (a release is installed from a ref of the repository, not from this clone;" >&2
+         echo "   set DQM_ASSISTANT_REPO to deploy from a fork)" >&2; exit 2; }
+
   mkdir -p "$target/releases" "$target/registry"
-  exec > >(tee -a "$target/install-$version.log") 2>&1
-  echo "Installing dqm-assistant $version ($(git -C "$here" describe --always --dirty 2>/dev/null || echo no-git)) to $rel"
-  rsync -a --exclude=.git --exclude=.venv --exclude=venv --exclude=.uv --exclude=.uv-python \
-    --exclude=__pycache__ --exclude=.pytest_cache --exclude='*.egg-info' --exclude=var/ \
-    --exclude=config.yaml "$here/" "$rel/"
+  exec > >(tee -a "$target/install-$ref.log") 2>&1
+  echo "Installing dqm-assistant $ref from $repo to $rel"
   flags=(--python "$python"); (( tranad )) && flags+=(--tranad); (( hydra )) && flags+=(--hydra)
-  "$rel/install.sh" "$rel/venv" "${flags[@]}"
-  MCP_PYTHON="$rel/venv/bin/python" "$rel/scripts/start_mcp.sh" --check
+  DQM_ASSISTANT_SPEC="dqm-assistant[llm] @ git+${repo}@${ref}#subdirectory=assistant" \
+  TRANAD_SCORE_SPEC="tranad-score @ git+${repo}@${ref}#subdirectory=tranad-score" \
+    "$here/install.sh" "$rel/venv" "${flags[@]}"
+  "$rel/venv/bin/start_mcp.sh" --check
   ln -sfn "$rel" "$target/current"
   cat > "$target/registry/mcp-servers.json" <<JSON
 {
   "mcpServers": {
     "dqm-assistant": {
-      "command": "$target/current/scripts/start_mcp.sh",
-      "env": {
-        "MCP_PYTHON": "$target/current/venv/bin/python"
-      }
+      "command": "$target/current/venv/bin/start_mcp.sh"
     }
   }
 }
@@ -88,20 +116,19 @@ JSON
   echo
   echo "Done: $target/current -> $rel"
   echo
-  echo "stdio (one process per user, each with their own config and store):"
-  echo "  registry:    $target/registry/mcp-servers.json"
-  echo "  hep-genesis: {\"name\": \"dqm-assistant\", \"transport\": \"stdio\", \"command\": \"$target/current/scripts/start_mcp.sh\"}"
-  echo "  each user needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
-  echo
-  echo "HTTP (one service, one config, one store shared by every caller -- port 8011):"
-  echo "  $target/current/scripts/dqm-assistant-install-unit.sh \\"
+  echo "HTTP service (one config, one store shared by every caller -- port 8011):"
+  echo "  $target/current/venv/bin/dqm-assistant-install-unit.sh \\"
   echo "      --config <the service's config, OUTSIDE this tree> \\"
-  echo "      --mikey-keys-file <keys file> --port 8011"
+  echo "      --mikey-keys-file <keys file>"
   echo "  mikey auth is required to serve HTTP; the script checks both before writing a unit."
-  echo "  then, to check it came up (handshake, tools, and that no token gets a 401):"
-  echo "  $rel/venv/bin/python $target/current/scripts/smoke_test_http.py \\"
-  echo "      http://127.0.0.1:8011 --token <token>"
   echo "  loginctl enable-linger, once per account, keeps it running after logout."
+  echo "  then, to check it came up (handshake, tools, and that no token gets a 401):"
+  echo "  $target/current/venv/bin/smoke_test_http.py --token <token>"
+  echo
+  echo "stdio, if a harness should start its own process instead (per-user config and store):"
+  echo "  registry:    $target/registry/mcp-servers.json"
+  echo "  hep-genesis: {\"name\": \"dqm-assistant\", \"transport\": \"stdio\", \"command\": \"$target/current/venv/bin/start_mcp.sh\"}"
+  echo "  each user needs a config (default /exp/mu2e/data/users/\$USER/dqm-assistant/config.yaml)"
   exit 0
 fi
 
@@ -113,12 +140,33 @@ dest="${pos[0]:-$here/.venv}"
 DQM_SPEC="${DQM_SPEC:-mu2e-dqm[hist,evaluate] @ git+https://github.com/Mu2e/DQM@v2.2.0#subdirectory=python}"
 # v1.0.0 is the release that vendored mu2e-histcompare's two submodules into the repository;
 # before it, installing this package also cloned two personal repositories, because its
-# pyproject built them into the wheel unconditionally.
-MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/Mu2e/mu2e-histcompare@v1.0.0}"
+# pyproject built them into the wheel unconditionally. v1.0.1 adds nothing but the switch to
+# setuptools_scm -- pinned here because v1.0.0 predates it and so still reports the stale
+# hand-written 0.2.0, which would go into this server's provenance fingerprints.
+MU2E_HISTCOMPARE_SPEC="${MU2E_HISTCOMPARE_SPEC:-mu2e-histcompare[vision] @ git+https://github.com/Mu2e/mu2e-histcompare@v1.0.1}"
 MIKEY_SPEC="${MIKEY_SPEC:-mikey @ git+https://github.com/Mu2e/aitools#subdirectory=mcp/mikey}"
-MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@v1.0.0}"
+# v1.0.1 for the same reason as mu2e-histcompare: at v1.0.0 the version was still a literal
+# in __init__.py, so an install from that tag reports 0.1.0 however it was tagged.
+MU2E_TRANAD_SPEC="${MU2E_TRANAD_SPEC:-mu2e-tranad @ git+https://github.com/Mu2e/mu2e-tranad@v1.0.1}"
 # Beyond torch and mu2e_tranad's own requirements
 TRANAD_DEPS=(pyyaml)
+
+# This repository's own two packages. Editable from this working tree by default, which is what
+# a test venv wants: edit a file and the next run has it. --release overrides both with
+# `git+<repo>@<ref>` so a production release is built from a tag and reports it as its version
+# (an editable install from a release tree could not -- there is no release tree any more).
+DQM_ASSISTANT_SPEC="${DQM_ASSISTANT_SPEC:-}"
+TRANAD_SCORE_SPEC="${TRANAD_SCORE_SPEC:-}"
+if [[ -n "$DQM_ASSISTANT_SPEC" ]]; then
+  assistant_req=("$DQM_ASSISTANT_SPEC")
+else
+  assistant_req=(-e "$here/assistant[llm,test]")
+fi
+if [[ -n "$TRANAD_SCORE_SPEC" ]]; then
+  tranad_score_req=("$TRANAD_SCORE_SPEC")
+else
+  tranad_score_req=(-e "$here/tranad-score")
+fi
 
 export UV_CACHE_DIR="${UV_CACHE_DIR:-/tmp/$USER/uv-cache}"
 export UV_LINK_MODE=copy
@@ -140,14 +188,15 @@ echo "[1/4] venv $dest (Python $python)"
 "$uv" venv -q --allow-existing --python "$python" "$dest"
 py="$dest/bin/python"
 
-echo "[2/4] dqm-assistant + mu2e-dqm ($DQM_SPEC) + mu2e-histcompare ($MU2E_HISTCOMPARE_SPEC) + mikey"
+echo "[2/4] dqm-assistant (${DQM_ASSISTANT_SPEC:-editable, $here/assistant})"
+echo "      + mu2e-dqm ($DQM_SPEC) + mu2e-histcompare ($MU2E_HISTCOMPARE_SPEC) + mikey"
 "$uv" pip install -q --python "$py" "$DQM_SPEC" "$MU2E_HISTCOMPARE_SPEC" "$MIKEY_SPEC" \
-  -e "$here/assistant[llm,test]"
+  "${assistant_req[@]}"
 
 if (( tranad )); then
   echo "[3/4] TranAD: tranad-score, mu2e_tranad ($MU2E_TRANAD_SPEC), torch (CPU)"
   "$uv" pip install -q --python "$py" --torch-backend "${UV_TORCH_BACKEND:-cpu}" \
-    "$DQM_SPEC" "$MU2E_TRANAD_SPEC" -e "$here/tranad-score" torch "${TRANAD_DEPS[@]}"
+    "$DQM_SPEC" "$MU2E_TRANAD_SPEC" "${tranad_score_req[@]}" torch "${TRANAD_DEPS[@]}"
   "$py" -c "import mu2e_tranad.training.tranad_model as t; assert t.TRANAD_ANL_AVAILABLE, 'TranAD not importable'" \
     || { echo "ERROR: TranAD does not import; see the message above" >&2; exit 1; }
 else
@@ -167,4 +216,6 @@ fi
 echo
 echo "Done: $dest"
 echo "  tests:  $py -m pytest -q $here/assistant/tests"
-echo "  server: $here/assistant/start-stdio.sh   (uses this venv; DQM_ASSISTANT_VENV to point elsewhere)"
+echo "  stdio:  $dest/bin/start_mcp.sh         (--check tests the imports and starts nothing)"
+echo "  http:   MIKEY_KEYS_FILE=<keys> $dest/bin/dqm-assistant --config <cfg> --http"
+echo "          for a service rather than a test instance, use --release (./install.sh -h)"
