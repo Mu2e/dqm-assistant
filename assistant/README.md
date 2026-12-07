@@ -113,6 +113,37 @@ back. And the per-run lock and the concurrency bound in `Service` are per proces
 second process duplicates work the service is already doing. A test instance with its own
 store — the default — has neither problem.
 
+### How many threads: `max_concurrent_assessments` sets the budget
+
+The MCP SDK runs every sync tool function in a worker thread, so tool calls overlap, and this
+is a service host of a few cores rather than a batch node. Two things multiply there, and
+`max_concurrent_assessments` (default 2) is the one number that bounds both — the server
+derives the rest at startup, logs them, and reports them in `get_server_info` under `limits`
+alongside `cores`:
+
+| | bound | on 4 cores, 2 slots |
+|---|---|---|
+| assessments computing at once | `max_concurrent_assessments` (semaphore in `Service`) | 2 |
+| torch intra-op threads | cores ÷ slots | 2 |
+| tool calls holding a worker thread | max(2 × cores, slots + 2) | 8 |
+
+The torch line is the one that is easy to miss. **torch gives every calling thread its own
+intra-op team** of `torch.get_num_threads()` workers, and that defaults to the core count — so
+it is per caller, not shared. Measured on a 4-core host, one torch caller takes the process
+from 4 OS threads to 8, two to 12, four to 20; two assessments with the in-process `tranad`
+detector then run about 8 compute threads on 4 cores, which timed slower than giving each of
+them 2 (0.14 s against 0.10 s for the same work). numpy/OpenBLAS does **not** behave this way —
+it shares one pool across callers — so the KS and histogram-summing path needed nothing.
+
+The worker-thread cap matters because `assess_run` was the only tool bounded at all: `compare`,
+`history` and the three `plot_*` tools inherit the SDK's default limiter, which is 40. Forty
+concurrent histogram reads and matplotlib figures is unbounded memory, and far wider than
+helps on a few cores. The cap stays above the assessment slots, so assessments cannot be
+starved of threads by cheap calls.
+
+A bigger machine needs only `max_concurrent_assessments` raised; a tranad or vision detector is
+not cheap, so raise it only if the cores are there.
+
 ### Central install (aitools MCP layout)
 
 Same layout as `aitools/mcp/dqm`: versioned releases, a `current` link, and a registry file

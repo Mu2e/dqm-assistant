@@ -27,6 +27,17 @@ llm: true                     # LiteLLM gateway; key from LITELLM_API_KEY or ~/.
 # computation either way; these bound how many DIFFERENT runs compute at once,
 # and how long a caller waits for a computation already in progress before
 # giving up with a readable error.
+#
+# max_concurrent_assessments also sets the process's thread budget, so it is the
+# one number to change for the size of the machine. The server divides the cores
+# between the slots -- torch gets cores/slots intra-op threads, because torch
+# gives every calling thread its own team of that many, so slots x cores threads
+# would otherwise compete for cores of them -- and caps how many tool calls hold
+# a worker thread at once (the MCP SDK's own default is 40, which is far wider
+# than a service host wants for the histogram and plotting tools). Both are
+# logged at startup and reported by get_server_info under `limits`.
+# On 4 cores the default of 2 gives 2 torch threads per assessment and 8 worker
+# threads; raise it only if the machine can take it.
 max_concurrent_assessments: 2
 assess_timeout_seconds: 900
 
