@@ -11,6 +11,8 @@ returns one report.
 | [`assistant/`](assistant/README.md) | The **MCP server** (`dqm_assistant` package) that exposes the DQM assessment tools. It is the interpretation layer. |
 | [`tranad-score/`](tranad-score/README.md) | A standalone "score this run" service for the TranAD anomaly model. The assistant uses it as a detector. |
 | [`method-scores/`](method-scores/SCHEMA.md) | The output contract (`dqm-method-scores/1`) for any method that runs outside the assistant. |
+| `scripts/` | Deployment: the stdio entry point, the script that renders and installs the systemd unit, and the HTTP smoke test. See [Deploy as a service](#deploy-as-a-service). |
+| `systemd/` | `dqm-assistant.service.example`, the unit as a reference template. |
 
 ## Install
 
@@ -58,6 +60,58 @@ Also needed:
   Start from [assistant/config.example.yaml](assistant/config.example.yaml).
 - **Access** to the Mu2e DQM database (Query Engine) and, for KS, the DQM histogram files
   on /pnfs.
+
+## Deploy as a service
+
+The install above gives a venv you run yourself: stdio for hep-genesis, or `--http` for a test
+instance. A production instance is a versioned release plus a `systemd --user` unit, the same
+layout and the same two scripts every [aitools](https://github.com/Mu2e/aitools) MCP uses.
+
+```bash
+git clone https://github.com/Mu2e/dqm-assistant.git && cd dqm-assistant
+git checkout v1.0.0                 # a release is installed from a tag; the version comes from it
+
+# 1. the release: releases/<version>/ with its own venv, and current -> it
+./install.sh --release <deploy-root>/dqm-assistant 1.0.0 --group mu2e --tranad
+
+# 2. a bearer token per caller -- HTTP does not serve without auth
+mikey --keys-file <keys-file> generate <username> --note dqm-assistant
+
+# 3. render the unit, link it, enable and start it
+<deploy-root>/dqm-assistant/current/scripts/dqm-assistant-install-unit.sh \
+    --config <the service's config> --mikey-keys-file <keys-file> --port 8011
+loginctl enable-linger              # once per account, so the service survives logout
+
+# 4. check it came up: the MCP handshake, all 12 tools, and that no token gets a 401
+<deploy-root>/dqm-assistant/current/venv/bin/python \
+    <deploy-root>/dqm-assistant/current/scripts/smoke_test_http.py \
+    http://127.0.0.1:8011 --token <token>
+```
+
+After that it is the usual `systemctl --user status|restart|stop dqm-assistant`, and
+`journalctl --user -u dqm-assistant -f` for the log — the server writes to stderr, so that is
+where the store it resolved at startup and each assessment's progress appear.
+
+The same release also serves stdio, for a harness that starts its own process: the entry point
+is `current/scripts/start_mcp.sh` (`--check` tests the imports and starts nothing), and
+`install.sh --release` writes a ready `mcpServers` entry for it to
+`<deploy-root>/dqm-assistant/registry/mcp-servers.json`. Steps 2–4 above are only for HTTP;
+stdio needs no token.
+
+`dqm-assistant-install-unit.sh` writes the unit into the release's own
+`share/dqm-assistant.service` and registers it with `systemctl --user link`, so the unit lives
+beside the code it starts and `~/.config` holds only a pointer to it. Re-running it after a
+redeploy or a changed flag is safe and picks up the new `ExecStart`, though it does not restart
+a running process. It refuses to write a unit that cannot work: a missing mikey keys file (an
+empty one would answer 401 to everything), or a config, store or cache **inside** the release
+tree, which the next release would quietly orphan. `systemd/dqm-assistant.service.example` is
+the same unit as a reference template, for reading or for installing by hand.
+
+8011 is this server's port in aitools'
+[`registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json).
+The rest — what the service config decides, why one store is shared by every caller, where
+secrets go, and the `PYTHONPATH` trap the unit guards against — is in
+[assistant/README.md](assistant/README.md#as-an-http-service-port-8011).
 
 ## Layers
 
