@@ -1,7 +1,8 @@
 """dqm-assistant as an MCP server: what an orchestrator (Genesis, Claude, ...) sees.
 
-    python -m dqm_assistant.server --config config.yaml                       # stdio (Genesis local)
-    python -m dqm_assistant.server --config config.yaml --http --port 8030    # next to the mu2eaigpvm01 servers
+    python -m dqm_assistant.server --config config.yaml           # stdio (Genesis local)
+    python -m dqm_assistant.server --config config.yaml --http    # port 8011, this server's
+                                                                  # registry assignment
 """
 
 from __future__ import annotations
@@ -343,7 +344,10 @@ def main(argv=None) -> None:
     ap.add_argument("--no-llm", action="store_true")
     ap.add_argument("--http", action="store_true")
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--port", type=int, default=8030)
+    # dqm-assistant's assignment in aitools' registry/config/ports.json, which is also what
+    # dqm-assistant-install-unit.sh writes into the unit. One number, so an ad-hoc --http run
+    # and the service agree about where this server lives.
+    ap.add_argument("--port", type=int, default=8011)
     a = ap.parse_args(argv)
 
     # Nothing in this package configured logging, so every LOG.info in it -- the

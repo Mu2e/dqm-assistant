@@ -108,7 +108,11 @@ tree, which the next release would quietly orphan. `systemd/dqm-assistant.servic
 the same unit as a reference template, for reading or for installing by hand.
 
 8011 is this server's port in aitools'
-[`registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json).
+[`registry/config/ports.json`](https://github.com/Mu2e/aitools/blob/main/mcp/registry/config/ports.json),
+and it is the default on both sides — the server's own `--port` and the unit script's — so
+`--port` above is only making it explicit. A test instance on a host already running the
+service is what needs a different one.
+
 The rest — what the service config decides, why one store is shared by every caller, where
 secrets go, and the `PYTHONPATH` trap the unit guards against — is in
 [assistant/README.md](assistant/README.md#as-an-http-service-port-8011).

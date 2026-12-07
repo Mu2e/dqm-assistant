@@ -41,8 +41,11 @@ $PY -m pytest -q tests                                             # offline: fa
 $PY -m dqm_assistant --config $CFG --no-llm replay 124189 124537 125846
 ./start-stdio.sh                                                   # stdio, for hep-genesis
 MIKEY_KEYS_FILE=/path/to/keys \
-  $PY -m dqm_assistant.server --config $CFG --http --port 8030     # HTTP, next to the other servers
+  $PY -m dqm_assistant.server --config $CFG --http               # HTTP on 8011; --port to move it
 ```
+
+A test instance on a host that already runs the service needs `--port` to avoid it: the
+default is the one number this server is known by, not a second one reserved for testing.
 
 ### Auth: mikey, required for HTTP
 
@@ -55,7 +58,7 @@ MCP:
 
 ```bash
 mikey --keys-file /path/to/keys generate <username> --note "dqm-assistant"   # once per caller
-MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http --port 8030
+MIKEY_KEYS_FILE=/path/to/keys $PY -m dqm_assistant.server --config $CFG --http
 ```
 
 `--http` without it does not start:
@@ -68,7 +71,7 @@ Callers then send `Authorization: Bearer <token>`; without one, or with a token 
 the keys file, the endpoint answers 401. A client registers it the usual way:
 
 ```bash
-claude mcp add --transport http --scope user dqm-assistant http://<host>:8030/mcp \
+claude mcp add --transport http --scope user dqm-assistant http://<host>:8011/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
@@ -184,14 +187,20 @@ service a fixed area of the service account named by absolute `store:`/`cache:` 
 
 #### Which port
 
-**8011** is dqm-assistant's assignment in the registry
-(`aitools/mcp/registry/config/ports.json`); it is what the unit serves on and what
-`dqm-assistant-install-unit.sh` defaults to.
+**8011**, everywhere: it is dqm-assistant's assignment in the registry
+(`aitools/mcp/registry/config/ports.json`), what the unit serves on, what
+`dqm-assistant-install-unit.sh` defaults to, and the server's own `--port` default. One number
+means a client, a unit and an ad-hoc `--http` run cannot disagree about where this server
+lives, and nothing has to be kept in step by hand.
 
-The server's own `--port` default is **8030**, deliberately *not* the service port, so an
-ad-hoc `--http` run for testing cannot collide with the running service or be mistaken for it
-by a client pointed at the wrong one. (It used 8010 until 2026-11-22, which is agentlog's port
-in the registry.)
+So a *test* instance on a host that already runs the service is the case that needs `--port`,
+and it should get one well clear of the registry's range rather than another assigned server's.
+`get_server_info` reports the config and store an instance resolved, which is how to tell which
+one you have reached.
+
+(The default was 8030 until this was made uniform, and 8010 until 2026-11-22 — which is
+agentlog's port, so a client configured in that window may be pointed at the wrong server
+entirely.)
 
 ### In hep-genesis (Mu2e aitools harness)
 
