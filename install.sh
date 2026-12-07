@@ -123,8 +123,7 @@ JSON
   echo "  mikey auth is required to serve HTTP; the script checks both before writing a unit."
   echo "  loginctl enable-linger, once per account, keeps it running after logout."
   echo "  then, to check it came up (handshake, tools, and that no token gets a 401):"
-  echo "  $target/current/venv/bin/python $target/current/venv/bin/smoke_test_http.py \\"
-  echo "      --token <token>"
+  echo "  $target/current/venv/bin/smoke_test_http.py --token <token>"
   echo
   echo "stdio, if a harness should start its own process instead (per-user config and store):"
   echo "  registry:    $target/registry/mcp-servers.json"

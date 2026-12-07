@@ -65,8 +65,7 @@ mikey --keys-file "$KEYS" generate <username> --note dqm-assistant
 loginctl enable-linger                        # once per account: survive logout
 
 # did it come up? handshake, all 12 tools, and no token must get a 401
-"$DEPLOY_ROOT"/current/venv/bin/python \
-    "$DEPLOY_ROOT"/current/venv/bin/smoke_test_http.py --token <token>
+"$DEPLOY_ROOT"/current/venv/bin/smoke_test_http.py --token <token>
 ```
 
 Then the usual `systemctl --user status|restart|stop dqm-assistant`, and
