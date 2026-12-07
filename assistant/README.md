@@ -132,8 +132,24 @@ mikey --keys-file <keys> generate <username> --note dqm-assistant      # per cal
 <deploy-root>/current/scripts/dqm-assistant-install-unit.sh \
     --config /abs/path/to/the/service/config.yaml \
     --mikey-keys-file <keys> --port 8011
+loginctl enable-linger                                                 # once per account
 systemctl --user status dqm-assistant
+journalctl --user -u dqm-assistant -f                                  # stderr goes here
+
+# did it really come up?
+<deploy-root>/current/venv/bin/python \
+    <deploy-root>/current/scripts/smoke_test_http.py http://127.0.0.1:8011 --token <token>
 ```
+
+`smoke_test_http.py` is the check worth running before telling anyone the service exists:
+`systemctl status` only says the process is alive. It does the MCP handshake, confirms all
+twelve tools are listed, and prints the `version`, `config`, `store` and `subsystems` from
+`get_server_info` — which is how you see that the instance is serving the data you meant it to
+and not a store left over from another config. It also sends one request with **no** token and
+requires a 401 back: the server refuses to start `--http` without `MIKEY_KEYS_FILE`, but a keys
+file that exists and is empty, or a unit whose `Environment=` line was lost in an edit, both
+leave an open port, and one call on this one can cost minutes of CPU, LLM tokens and a write to
+the shared store. Nothing expensive is called — only `get_server_info`.
 
 The script renders a `systemd --user` unit into the release's own
 `share/dqm-assistant.service` and `systemctl --user link`s it, so the unit content lives with
@@ -165,6 +181,17 @@ that nothing a user made gets copied into a release — which also means a confi
 placed inside a release tree is orphaned by the next install. Put them outside it: for a
 stdio user that is their own `/exp/mu2e/data/users/$USER/dqm-assistant/`, and for the HTTP
 service a fixed area of the service account named by absolute `store:`/`cache:` paths.
+
+#### Which port
+
+**8011** is dqm-assistant's assignment in the registry
+(`aitools/mcp/registry/config/ports.json`); it is what the unit serves on and what
+`dqm-assistant-install-unit.sh` defaults to.
+
+The server's own `--port` default is **8030**, deliberately *not* the service port, so an
+ad-hoc `--http` run for testing cannot collide with the running service or be mistaken for it
+by a client pointed at the wrong one. (It used 8010 until 2026-11-22, which is agentlog's port
+in the registry.)
 
 ### In hep-genesis (Mu2e aitools harness)
 
@@ -257,10 +284,6 @@ The agent checks agentlog for earlier reports on the run, runs `assess_run`, and
 **asks before filing** a report. Started by an automation (for example aitools'
 `dqm-alarm` template, with `agentlog` added to its `action.servers`), it files without asking.
 Read what was filed with `agentlog.list_reports(run=...)` or `get_report(id)`.
-
-Note: dqm-assistant's HTTP mode defaults to port 8030. It used 8010 until 2026-11-22, which is
-agentlog's port in the registry (`aitools/mcp/registry/config/ports.json`); 8030 is not
-assigned there.
 
 ## Adding a method
 
